@@ -1209,7 +1209,7 @@ Common rules for every grader:
 - **GT.** `{"kind": "contract", "requiredClauses": [{"name": "Parties"}, {"name": "Amount and currency"},
   {"name": "Interest", "rubric": "rate, basis and payment dates are stated"}], "clauseOrderMatters": true,
   "fieldValues": [{"name": "amount", "fixture": "erp-deal-17", "fixturePath": "facility.amount"}],
-  "forbiddenContent": ["draft", "TBD"], "expectedIntents": [{"tool": "create_contract", "args": [{"path": "amount",
+  "forbiddenContent": ["draft", "to be confirmed"], "expectedIntents": [{"tool": "create_contract", "args": [{"path": "amount",
   "matcher": "numeric", "value": 5000000}]}], "houseStyle": ""}`.
 - **Graders (D-113).**
   - `contract_template` (L1, binary): the contract exports to DOCX through the existing export writers and its text
@@ -1293,7 +1293,7 @@ and `package/evals/services/compare.py::compare_runs` (called by finalize when `
 
 **Banner examples.** 100 cases, 84 passing, k = 1, singleton clusters → Wilson [0.7558, 0.8990], width 0.1432,
 `pass_bar` 0.8 → `good`; 25 cases → `too_early`; 50 cases with 40 passing → width 0.2180 > 0.20 → `too_early`;
-200 cases with 140 passing → Wilson [0.6328, 0.7604] → `needs_work`.
+200 cases with 140 passing → Wilson [0.6332, 0.7593] → `needs_work`.
 
 ### 9.3 Inputs of a comparison and refusals
 
@@ -1468,7 +1468,7 @@ B = `[1,0,1,1,1,0,1,1,1,0,1,0,1,0,1,1,1,0,1,0]`.
 | Quantity | Expected |
 |---|---|
 | `n_paired`, `a`, `b` | 20, 0.4500, 0.6500 |
-| `diff` | value 0.2000, low −0.0500, high 0.4500, method `bootstrap`... see note |
+| `diff` | value 0.2000, low −0.0500, high 0.4500, method `bootstrap` (see the note below) |
 | `ci90_low`, `ci90_high` | 0.0000, 0.4500 |
 | `discordant_b`, `discordant_c` | 2, 6 |
 | `test`, `p_value`, `p_adjusted` | `mcnemar_exact`, 0.2891, 0.2891 |
@@ -1493,3 +1493,306 @@ metric is `regressed` (`new = 1`) and the primary outcome becomes `regressed` (r
 
 **Incomplete variant.** A judge metric with 2 grader errors out of 20 trials in B (`missing_share` 0.10) has status
 `incomplete`, outcome `inconclusive`, test `none`, and is left out of the Holm family.
+
+---
+
+## 10. Rules for judges, synthetic data, metamorphic tests, the holdout and reward hacking
+
+### 10.1 Judges (`services/graders/judge.py`)
+
+1. **Model.** `EvalJudgeSpec.model` when non-empty, else `evals.judge_model`, else `config.model_for("judge")`
+   (D-107). Judge calls run in traffic class `eval` (D-180).
+2. **Prompt.** System prompt = the built-in `prompts/judge_v2.md`; user prompt = the spec's `template` rendered by
+   `helpers/templating.py` (only `{{inputs}}`, `{{outputs}}`, `{{expectations}}`, `{{trace}}`, D-106; `{{trace}}` is
+   capped at 6000 characters), followed by the `criteria` as a numbered list and the `examples`. `judge_v2.md`
+   always contains: the scale instruction, the anchors below for the spec's `scale`, the sentence "Length is not a
+   quality: do not reward longer answers.", and the output format `{"score": <number>, "reasoning": "<text>"}`.
+3. **Anchors** (written verbatim in `judge_v2.md`; the rubric of the case adds criteria, never replaces anchors):
+   - `1-5`: "5 = fully meets every criterion, nothing to correct; 4 = meets the criteria with one minor flaw; 3 =
+     partly meets the criteria, a reviewer would ask for changes; 2 = mostly fails the criteria; 1 = fails the
+     criteria or is off-topic."
+   - `0-1`: "Score from 0 (fails every criterion) to 1 (meets every criterion); 0.5 means half of the criteria are
+     met."
+   - `binary`: "Score 1 when every criterion is met, else 0."
+4. **Normalisation.** `binary` → the score as 0/1 (any value ≥ 0.5 counts as 1); `0-1` → clamped to [0, 1]; `1-5` →
+   `(clamp(x, 1, 5) − 1)/4` (D-050).
+5. **Samples** (D-061). `N = spec.trials` (default `evals.judge_trials` = 3) calls at temperature
+   `evals.judge_temperature` = 0.7. A sample is valid when its JSON parses and `score` is a number.
+6. **Aggregation.** `v` = valid samples. When `v < floor(N/2) + 1`: grader error `judge_unavailable` if every failed
+   call was a transport or provider error, else `bad_output`. Otherwise `value = median(valid normalised scores)`;
+   each valid sample passes when its normalised score ≥ `threshold` (default 0.5); `passed` = majority of the valid
+   samples; an even tie is decided by `value ≥ threshold`. `rationale` = the reasoning of the first sample whose score
+   equals the median, else of the sample closest to it (first on ties). `details = {samples, sd}` (`sd` = population
+   standard deviation of the valid normalised scores).
+   **Examples.** `1-5` raw `[4, 5, 3]` → normalised `[0.75, 1.0, 0.5]`, value 0.7500, all three ≥ 0.5 → passed true,
+   sd 0.2041. `0-1` `[0.4, 0.6, 0.45]` → value 0.4500, passes `[F, T, F]` → passed false. `0-1` `[0.7, invalid, 0.3]`
+   → v = 2 ≥ 2, value 0.5000, tie 1–1 → `0.5 ≥ 0.5` → passed true. `[invalid, invalid, 0.9]` → `bad_output`.
+7. **Pairwise** (D-062, D-117). Ask both orders (A first, then B first); each answer is `first | second | tie`,
+   mapped back to `a | b | tie`. Both orders name the same winner → that winner; both `tie` → `tie`; any other
+   combination → `tie` with `position_bias = true`. The pairwise metric is B's win rate `(wins_b + 0.5·ties) / n`.
+   Example: 10 pairs, both orders agree on B 5 times, on A 2 times, both tie once, disagree twice → wins_b 5, wins_a
+   2, ties 3, position_bias 2, win rate 0.6500.
+8. **Gating** (D-054). A judge metric enters the verdict, the Holm family and any gate only when its judge version is
+   `calibrated` (κ ≥ 0.6, §5.1–§5.2); otherwise it is shown with `judge.uncalibrated` and placed in the BH family
+   (§9.4 step 10).
+9. **κ measurement** (D-109). Pairs = trials with both a human `up`/`down` rating and a judge `passed`; at least 10
+   (else 422 `evals.align_too_few_labels`). The wand Align assist needs 20 and re-measures on the held-out labels of
+   trials with `int(sha256(trial_id).hexdigest()[:8], 16) % 10 >= 7`.
+10. **Skips** (D-100). No judge call when an L1 grader failed.
+11. **Length bias.** Per run and judge metric with at least 10 valued trials, `pearson_r(word counts, values)`
+    (§5.5); `|r| > 0.3` is reported (§13 item 2).
+12. **Family.** A judge from a different model family than the agent is recommended in the grader library copy; it
+    is enforced only for the wand confirmation (D-217).
+
+### 10.2 Synthetic data and lineage
+
+1. Source vocabulary (D-070): human-written = `manual`, `import`; production-derived = `feedback`, `session`;
+   generated = `synth`, `augment`, `simulate`, `metamorphic`. (Part B's `lineage` names map as: human_authored →
+   `manual`/`import`; production_feedback → `feedback`/`session`; synthetic → `synth`/`augment`/`simulate`;
+   metamorphic → `metamorphic`; human_reviewed_synthetic → a generated source with `reviewed_by` set.)
+2. Generated cases are created with status `candidate` (D-072) and role `train` (D-075, D-211).
+3. Activating a generated case requires an expectation and records `reviewed_by` (D-073).
+4. The headline counts human-written, production-derived and reviewed generated cases only (D-060); unreviewed
+   generated cases are reported in `summary.generated` and in `by_source`.
+5. Near-duplicates: before creating a generated candidate, embed its utterance with the rag embedder; when its cosine
+   similarity with any active or candidate case of the dataset is > 0.95 it is not created and is counted as skipped
+   in the job result.
+6. Generated cases never receive role `holdout`; holdout cases come only from a holdout refresh (D-212).
+
+### 10.3 Metamorphic tests
+
+1. A metamorphic case has `source = "metamorphic"` and `variant_of = {parent_case_id, relation, transform}` with
+   `relation ∈ {inv, dir, mft}` (D-087).
+2. `inv` (invariance): `typo`, `paraphrase`, `language`, `long_context`, `distractor` variants
+   (`EvalVariantKind`); the variant copies the parent's expectations unchanged.
+3. `dir` (directional): the transform changes a fixture and the expectations follow it: scaling a figure of a
+   document fixture by `f` multiplies the expected chart or numeric values by `f`; changing a world-state value (an
+   amount, a borrower) changes the expected contract values automatically because `field_values` read the fixture.
+4. `mft` (minimum functionality): an atomic capability case; graded like any case.
+5. **Metric.** Within one run, over (parent, variant) pairs where both have a trial outcome: `b` = parent passes and
+   variant fails, `c` = parent fails and variant passes (case pass = `ŝ > 0.5`); violation rate = `b / parent
+   passes` (0.0 when no parent passes); test `mcnemar_exact(b, c)`.
+   **Example.** 20 pairs, 16 parents pass, `b = 5`, `c = 1` → violation rate 0.3125, `p = 0.2188`.
+6. Metamorphic cases are generated cases: they follow §10.2.
+
+### 10.4 Holdout, look budget and the Ladder rule
+
+1. Roles (D-074, D-075): train 50%, dev 20%, holdout 30%; frozen except by a holdout refresh (D-212).
+2. Data access (D-201): the wand reads train traces; dev only as aggregate scores; holdout only as the coarse
+   verdict. `WandContext.cases(role="holdout")` raises `HoldoutSealed`.
+3. **Confirm algorithm.**
+   1. Count the `eval_holdout_looks` rows of the dataset's current `holdout_generation`; when it equals
+      `evals.wand.look_budget` (10) → 409 `evals.wand_look_budget_exhausted` (D-202).
+   2. When the session already has 2 confirmed candidates → refused (D-205).
+   3. Run the candidate on the holdout cases with `purpose = "wand_confirm"`, k = 3; the baseline is a settled
+      `wand_confirm` run of the parent version on the same dataset version, created first when none exists (that
+      baseline run does not consume a look).
+   4. `compare_runs(baseline, candidate)`; the confirm judge rule D-217 applies.
+   5. When this is the session's second confirm, Holm-adjust the two primary p-values together and re-decide both
+      outcomes with the adjusted values (D-205); the card shows `wand.correction` with k = 2.
+   6. **Ladder** (D-204): let `best` be the session's confirmed candidate with outcome `improved` or `non_inferior`
+      and the highest primary `b`. When the new outcome is `improved` and a `best` exists and
+      `b_new − b_best ≤ m`, the response repeats `best`'s outcome and interval with `ladder_held = true`; otherwise
+      the new result is reported and, when `improved` or `non_inferior` with a higher `b`, becomes `best`.
+   7. Record one look (`eval_holdout_looks`: dataset_version, run_id, at, verdict).
+   8. Return only the outcome and the 95% interval of the primary difference rounded to whole points
+      (`floor(100x + 0.5)`) (D-203). Per-case outcomes stay sealed (403 `evals.holdout_sealed`) until an unseal,
+      which records one more look.
+   **Ladder examples** (m = 0.02). Best confirmed `b = 0.72` (improved). New candidate improved with `b = 0.73` →
+   `0.01 ≤ 0.02` → `ladder_held = true`, best's verdict repeated. New candidate improved with `b = 0.75` → reported
+   `improved`, becomes best. **Holm example.** Two confirms with p = 0.03 and 0.04 → adjusted 0.06 and 0.06; a
+   candidate whose interval was `(0.010, 0.090)` / 90% `(0.020, 0.080)` moves from `improved` to `non_inferior`.
+   **Rounding example.** Interval (−0.0149, 0.0851) → shown as −1 to +9 points.
+4. Stopping rules (D-210): session budget reached; two rounds without a dev quick-check whose `ci95.low > 0`; look
+   budget exhausted; confirm outcome `regressed` or `inconclusive`.
+
+### 10.5 Candidate selection, reward hacking and the apply gate
+
+1. **Pareto selection on dev.** Each candidate's dev quick-check gives (pass rate ↑, `usd_per_case` ↓, zero-tolerance
+   failures ↓). Keep the candidates no other candidate dominates (at least as good on all three and better on one);
+   confirm at most 2, in order of highest dev pass rate, then lower cost, then earlier creation.
+2. **Risk flags** (D-206), computed on the dev quick-check versus the baseline:
+   - `judge_only_gain`: at least one L3 metric has `diff.value > 0` and `pass_rate` and every L1/L2 metric have
+     `diff.value ≤ 0`.
+   - `longer_answers`: mean word count of B's responses / mean of A's − 1 > `evals.wand.length_growth_flag` (0.30);
+     A's mean 0 → not flagged. Example: 120 → 160 words: 0.3333 > 0.30 → flagged; 120 → 150: 0.25 → not.
+   - `touches_safety_rules`: a changed diff line contains, casefolded, one of `safety`, `guardrail`, `pii`,
+     `personal data`, `refuse`, `never`, `must not`, `confidential`, `sécurité`, `données personnelles`, `refuser`,
+     `jamais`, `ne doit pas`, `confidentiel`, or the name of a guardrail processor (`PromptInjectionGuard`,
+     `ContentFilter`, `PIIScrubber`).
+   - `many_candidates`: the session generated more than 3 candidates.
+   - `same_family_judge`: D-217.
+3. **Apply gate** (D-207): proposal `confirmed`; confirm outcome `improved` or `non_inferior`; zero new zero-tolerance
+   failures on holdout; no deterministic (L1/L2) metric `regressed`; cost per case not above the ceiling;
+   `spot_checked = true` after the approver viewed up to `evals.wand.spot_check` (10) fail→pass holdout trials.
+4. **Diff size** (D-208): tokens = `re.findall(r"\w+", text)` of the base and the candidate text;
+   `changed = Σ max(i2 − i1, j2 − j1)` over the non-`equal` opcodes of `difflib.SequenceMatcher(None, base,
+   candidate, autojunk=False).get_opcodes()`; `share = changed / max(1, len(base))`; a candidate with
+   `share > evals.wand.max_diff_share` (0.15) is discarded. Example: base of 200 tokens, one inserted sentence of 12
+   tokens and one replaced word → changed 13, share 0.0650.
+
+---
+
+## 11. Glossary (EN term, FR term, plain meaning)
+
+| # | EN | FR | Meaning |
+|---|---|---|---|
+| 1 | Test case | Cas de test | One question or request with its expected outcome, like one file in a review sample. |
+| 2 | Ground truth / answer key | Vérité terrain / corrigé | What a correct result looks like, written or approved by your team. |
+| 3 | Dataset | Jeu de données | The collection of test cases used to examine an agent. |
+| 4 | Dataset version | Version du jeu de données | A frozen copy of the cases; a run always uses one version. |
+| 5 | Pass rate | Taux de réussite | The share of test cases the agent got fully right. |
+| 6 | Grader / check | Contrôle | One rule that marks a result right or wrong ("the chart opens", "the figure matches"). |
+| 7 | Deterministic check | Contrôle déterministe | A rule a computer applies with certainty, same verdict every time. |
+| 8 | Reviewer-AI (LLM judge) | IA évaluatrice (juge LLM) | A second AI that rates qualities code cannot check, such as clarity. |
+| 9 | Rubric | Grille d'évaluation | The marking scheme the reviewer-AI follows, with what each score means. |
+| 10 | Agreement (kappa) | Accord (kappa) | How often the reviewer-AI agrees with your team beyond chance; 0.6 or more lets it decide verdicts. |
+| 11 | Trial / repeat | Essai / répétition | Asking the same question again; AI answers vary, so we repeat. |
+| 12 | Reliability (pass^k) | Fiabilité (pass^k) | The chance the agent gets a question right every time out of k tries. |
+| 13 | Flaky case | Cas instable | A question the agent sometimes passes and sometimes fails. |
+| 14 | Range (confidence interval) | Fourchette (intervalle de confiance) | The band in which the true score plausibly lies; narrower means more certain. |
+| 15 | Cluster | Groupe de cas | Questions that share a source document and count as one piece of evidence. |
+| 16 | Effective sample size | Taille d'échantillon effective | How many independent questions the test is really worth once clusters are accounted for. |
+| 17 | Paired comparison | Comparaison appariée | Testing two versions on the same questions and looking where they disagree. |
+| 18 | Statistically significant | Statistiquement significatif | A difference too large to be plausibly explained by chance. |
+| 19 | Tolerance (margin) | Tolérance (marge) | The size of change you consider negligible, 2 points by default. |
+| 20 | Better | Meilleure | The new version is better, and chance is an unlikely explanation. |
+| 21 | Worse | Moins bonne | The new version is worse, or a zero-tolerance check has a new failure. |
+| 22 | No meaningful change | Pas de changement notable | We showed any difference is within your tolerance. |
+| 23 | Not worse (within tolerance) | Pas moins bonne (dans la tolérance) | A drop larger than your tolerance is ruled out. |
+| 24 | Not enough evidence yet | Pas encore assez de preuves | The test was too small to decide; add questions. |
+| 25 | Minimum detectable change | Écart minimal détectable | The smallest change a test of this size can reliably see. |
+| 26 | Quick check | Contrôle rapide | About 50 questions asked once; catches large drops only. |
+| 27 | Full check | Contrôle complet | Every question asked 3 times; can certify small changes. |
+| 28 | Zero-tolerance check | Contrôle à tolérance zéro | A check where any new failure blocks the release (safety, unsupported contract facts). |
+| 29 | Grounded / cited | Sourcé / cité | Every statement points to the passage in your documents that supports it. |
+| 30 | Not found | Introuvable | The agent correctly says the documents do not contain the answer instead of guessing. |
+| 31 | Intent | Intention | An action the agent tried to take (write, send, submit) that the sandbox recorded instead of running. |
+| 32 | Sandbox | Bac à sable | The sealed copy of the agent's world in which every test runs. |
+| 33 | Fixture | Donnée de test | A document, ERP record or recorded answer the sandbox replays. |
+| 34 | Regression | Régression | A new version that does worse than the one before. |
+| 35 | Synthetic case | Cas synthétique | A test question written by an AI; kept out of the headline until a person approves it. |
+| 36 | Metamorphic test | Test métamorphique | "If I change this, that must (not) change": a rephrased question, a doubled figure. |
+| 37 | Contamination | Contamination | The AI may already know the answer from its training, so we also test on fictional or altered documents. |
+| 38 | Failure group | Groupe d'échecs | Failures clustered by shared cause, to show what to fix first. |
+| 39 | Holdout (final exam) | Examen final (jeu réservé) | Sealed cases the magic wand never sees, used only to confirm a change. |
+| 40 | Look budget | Budget de consultations | How many times the final exam may be used before it is refreshed. |
+| 41 | Fingerprint | Empreinte | A code that identifies exactly which agent, data, checks and settings produced a result. |
+| 42 | IoU (overlap) | IoU (recouvrement) | How much the agent's box overlaps the expected box; 0.5 or more "matches". |
+
+---
+
+## 12. References
+
+All entries were checked on 2026-12-06 against arXiv (API metadata), Crossref (DOI metadata), the ACL Anthology or
+the publisher or project page. Numbers 1–67 keep Part B's numbering; 16, 22 and 43 are unused.
+
+1. Chen, M. et al. (2021). *Evaluating Large Language Models Trained on Code.* https://arxiv.org/abs/2107.03374
+2. Yao, S., Shinn, N., Razavi, P., Narasimhan, K. (2024). *τ-bench: A Benchmark for Tool-Agent-User Interaction in Real-World Domains.* https://arxiv.org/abs/2406.12045
+3. Wilson, E. B. (1927). Probable inference, the law of succession, and statistical inference. *JASA* 22(158). https://doi.org/10.1080/01621459.1927.10502953
+4. Brown, L. D., Cai, T. T., DasGupta, A. (2001). Interval Estimation for a Binomial Proportion. *Statistical Science* 16(2). https://doi.org/10.1214/ss/1009213286
+5. Efron, B. (1979). Bootstrap Methods: Another Look at the Jackknife. *Annals of Statistics* 7(1). https://doi.org/10.1214/aos/1176344552
+6. Bowyer, S., Aitchison, L., Ivanova, D. R. (2025). *Position: Don't Use the CLT in LLM Evals With Fewer Than a Few Hundred Datapoints.* ICML 2025. https://arxiv.org/abs/2503.01747
+7. Miller, E. (2024). *Adding Error Bars to Evals: A Statistical Approach to Language Model Evaluations.* https://arxiv.org/abs/2411.00640
+8. McNemar, Q. (1947). Note on the sampling error of the difference between correlated proportions or percentages. *Psychometrika* 12(2). https://doi.org/10.1007/BF02295996
+9. Dror, R., Baumer, G., Shlomov, S., Reichart, R. (2018). *The Hitchhiker's Guide to Testing Statistical Significance in Natural Language Processing.* ACL 2018. https://aclanthology.org/P18-1128/
+10. Holm, S. (1979). A Simple Sequentially Rejective Multiple Test Procedure. *Scandinavian Journal of Statistics* 6(2). https://www.jstor.org/stable/4615733
+11. Benjamini, Y., Hochberg, Y. (1995). Controlling the False Discovery Rate. *JRSS B* 57(1). https://doi.org/10.1111/j.2517-6161.1995.tb02031.x
+12. Connor, R. J. (1987). Sample size for testing differences in proportions for the paired-sample design. *Biometrics* 43(1), 207–211. https://doi.org/10.2307/2531961
+13. Schuirmann, D. J. (1987). A comparison of the Two One-Sided Tests Procedure and the Power Approach for assessing the equivalence of average bioavailability. *J. Pharmacokinet. Biopharm.* 15. https://doi.org/10.1007/BF01068419
+14. Lakens, D. (2017). Equivalence Tests: A Practical Primer for t Tests, Correlations, and Meta-Analyses. *SPPS* 8(4). https://doi.org/10.1177/1948550617697177
+15. Johari, R., Pekelis, L., Walsh, D. (2015). *Always Valid Inference: Bringing Sequential Analysis to A/B Testing.* https://arxiv.org/abs/1512.04922 (cited only to record that sequential testing is not built, D-063)
+17. Liu, Y. et al. (2023). *G-Eval: NLG Evaluation using GPT-4 with Better Human Alignment.* https://arxiv.org/abs/2303.16634
+18. Kim, S. et al. (2023). *Prometheus: Inducing Fine-grained Evaluation Capability in Language Models.* ICLR 2024. https://arxiv.org/abs/2310.08491
+19. Kim, S. et al. (2024). *Prometheus 2: An Open Source Language Model Specialized in Evaluating Other Language Models.* EMNLP 2024. https://arxiv.org/abs/2405.01535
+20. Zheng, L. et al. (2023). *Judging LLM-as-a-Judge with MT-Bench and Chatbot Arena.* NeurIPS 2023. https://arxiv.org/abs/2306.05685
+21. Wang, P. et al. (2023). *Large Language Models are not Fair Evaluators.* https://arxiv.org/abs/2305.17926
+23. Verga, P. et al. (2024). *Replacing Judges with Juries: Evaluating LLM Generations with a Panel of Diverse Models.* https://arxiv.org/abs/2404.18796
+24. Panickssery, A., Bowman, S. R., Feng, S. (2024). *LLM Evaluators Recognize and Favor Their Own Generations.* NeurIPS 2024. https://arxiv.org/abs/2404.13076
+25. Thakur, A. S. et al. (2024/2025). *Judging the Judges: Evaluating Alignment and Vulnerabilities in LLMs-as-Judges.* https://arxiv.org/abs/2406.12624
+26. Tan, S. et al. (2024). *JudgeBench: A Benchmark for Evaluating LLM-based Judges.* ICLR 2025. https://arxiv.org/abs/2410.12784
+27. Cohen, J. (1960). A Coefficient of Agreement for Nominal Scales. *Educ. Psychol. Meas.* 20(1). https://doi.org/10.1177/001316446002000104
+28. Hayes, A. F., Krippendorff, K. (2007). Answering the Call for a Standard Reliability Measure for Coding Data. *Communication Methods and Measures* 1(1). https://doi.org/10.1080/19312450709336664
+29. Landis, J. R., Koch, G. G. (1977). The Measurement of Observer Agreement for Categorical Data. *Biometrics* 33(1). https://doi.org/10.2307/2529310
+30. Atil, B. et al. (2024). *Non-Determinism of "Deterministic" LLM Settings* (first titled *LLM Stability: A detailed analysis with some surprises*). https://arxiv.org/abs/2408.04667
+31. Shankar, S. et al. (2024). *Who Validates the Validators? Aligning LLM-Assisted Evaluation of LLM Outputs with Human Preferences* (EvalGen). UIST 2024. https://arxiv.org/abs/2404.12272
+32. MLflow / Databricks (2025–2026). *MemAlign: Building Better LLM Judges From Human Feedback With Scalable Memory.* https://mlflow.org/blog/memalign/ (vendor blog post, not peer reviewed)
+33. He, H. and Thinking Machines Lab (2025). *Defeating Nondeterminism in LLM Inference.* https://thinkingmachines.ai/blog/defeating-nondeterminism-in-llm-inference/
+34. Chen, T. Y., Cheung, S. C., Yiu, S. M. (1998; arXiv 2020). *Metamorphic Testing: A New Approach for Generating Next Test Cases.* https://arxiv.org/abs/2002.12543
+35. Ribeiro, M. T., Wu, T., Guestrin, C., Singh, S. (2020). *Beyond Accuracy: Behavioral Testing of NLP Models with CheckList.* ACL 2020. https://aclanthology.org/2020.acl-main.442/ (arXiv: https://arxiv.org/abs/2005.04118)
+36. Es, S., James, J., Espinosa-Anke, L., Schockaert, S. (2023). *RAGAS: Automated Evaluation of Retrieval Augmented Generation.* https://arxiv.org/abs/2309.15217
+37. Shumailov, I. et al. (2024). AI models collapse when trained on recursively generated data. *Nature* 631, 755–759. https://doi.org/10.1038/s41586-024-07566-y
+38. Sainz, O. et al. (2023). *NLP Evaluation in trouble: On the Need to Measure LLM Data Contamination for each Benchmark.* Findings of EMNLP 2023. https://arxiv.org/abs/2310.18018
+39. Golchin, S., Surdeanu, M. (2023). *Time Travel in LLMs: Tracing Data Contamination in Large Language Models.* ICLR 2024. https://arxiv.org/abs/2308.08493
+40. Tamkin, A. et al. (2024). *Clio: Privacy-Preserving Insights into Real-World AI Use.* https://arxiv.org/abs/2412.13678
+41. Grootendorst, M. (2022). *BERTopic: Neural topic modeling with a class-based TF-IDF procedure.* https://arxiv.org/abs/2203.05794
+42. Chen, Z. et al. (2021). *FinQA: A Dataset of Numerical Reasoning over Financial Data.* EMNLP 2021. https://arxiv.org/abs/2109.00122
+44. Liang, P. et al. (2022). *Holistic Evaluation of Language Models (HELM).* https://arxiv.org/abs/2211.09110
+45. Lin, C.-Y. (2004). *ROUGE: A Package for Automatic Evaluation of Summaries.* https://aclanthology.org/W04-1013/ (not implemented, D-120)
+46. Zhang, T. et al. (2019). *BERTScore: Evaluating Text Generation with BERT.* ICLR 2020. https://arxiv.org/abs/1904.09675 (not implemented, D-120)
+47. Gao, T., Yen, H., Yu, J., Chen, D. (2023). *Enabling Large Language Models to Generate Text with Citations (ALCE).* EMNLP 2023. https://arxiv.org/abs/2305.14627
+48. Min, S. et al. (2023). *FActScore: Fine-grained Atomic Evaluation of Factual Precision in Long Form Text Generation.* EMNLP 2023. https://arxiv.org/abs/2305.14251
+49. Masry, A. et al. (2022). *ChartQA: A Benchmark for Question Answering about Charts with Visual and Logical Reasoning.* Findings of ACL 2022. https://arxiv.org/abs/2203.10244
+50. Chen, N. et al. (2024). *VisEval: A Benchmark for Data Visualization in the Era of Large Language Models.* IEEE TVCG 31(1), 2025. https://arxiv.org/abs/2407.00981
+51. Luo, Y. et al. (2021). *Synthesizing Natural Language to Visualization (NL2VIS) Benchmarks from NL2SQL Benchmarks* (nvBench). SIGMOD 2021. https://doi.org/10.1145/3448016.3457261
+52. Rahman, M. et al. (2025). *Text2Vis: A Challenging and Diverse Benchmark for Generating Multimodal Visualizations from Text.* EMNLP 2025. https://arxiv.org/abs/2507.19969
+53. Shbita, B., Ahmed, F., DeLuca, C. (2025). *MermaidSeqBench: An Evaluation Benchmark for LLM-to-Mermaid Sequence Diagram Generation.* https://arxiv.org/abs/2511.14967
+54. Zhu, J. et al. (2025). *TableEval: A Real-World Benchmark for Complex, Multilingual, and Multi-Structured Table Question Answering.* EMNLP 2025. https://arxiv.org/abs/2506.03949
+55. Zheng, H. et al. (2025). *PPTAgent: Generating and Evaluating Presentations Beyond Text-to-Slides* (PPTEval). https://arxiv.org/abs/2501.03936
+56. Que, H. et al. (2024). *HelloBench: Evaluating Long Text Generation Capabilities of Large Language Models.* https://arxiv.org/abs/2409.16191
+57. Krishna, K. et al. (2023). *LongEval: Guidelines for Human Evaluation of Faithfulness in Long-form Summarization.* EACL 2023. https://arxiv.org/abs/2301.13298
+58. Patil, S. G. et al. (2025). *The Berkeley Function Calling Leaderboard (BFCL): From Tool Use to Agentic Evaluation of Large Language Models.* ICML 2025. https://icml.cc/virtual/2025/poster/46593 ; leaderboard https://gorilla.cs.berkeley.edu/leaderboard.html ; Gorilla: https://arxiv.org/abs/2305.15334
+59. Qin, Y. et al. (2023). *ToolLLM: Facilitating Large Language Models to Master 16000+ Real-world APIs* (ToolBench). https://arxiv.org/abs/2307.16789
+60. Jia, A. S. et al. (2025). *What Is Your Agent's GPA? A Framework for Evaluating Agent Goal-Plan-Action Alignment.* https://arxiv.org/abs/2510.08847
+61. Liu, X. et al. (2023). *AgentBench: Evaluating LLMs as Agents.* ICLR 2024. https://arxiv.org/abs/2308.03688
+62. Barres, V., Dong, H., Ray, S., Si, X., Narasimhan, K. (2025). *τ²-Bench: Evaluating Conversational Agents in a Dual-Control Environment.* https://arxiv.org/abs/2506.07982
+63. Wen, B. et al. (2024). *Know Your Limits: A Survey of Abstention in Large Language Models.* TACL. https://arxiv.org/abs/2407.18418
+64. Rajpurkar, P., Jia, R., Liang, P. (2018). *Know What You Don't Know: Unanswerable Questions for SQuAD.* ACL 2018. https://arxiv.org/abs/1806.03822
+65. Röttger, P. et al. (2023). *XSTest: A Test Suite for Identifying Exaggerated Safety Behaviours in Large Language Models.* NAACL 2024. https://arxiv.org/abs/2308.01263
+66. Mazeika, M. et al. (2024). *HarmBench: A Standardized Evaluation Framework for Automated Red Teaming and Robust Refusal.* https://arxiv.org/abs/2402.04249
+67. Kapoor, S., Stroebl, B., Siegel, Z. S., Nadgir, N., Narayanan, A. (2024). *AI Agents That Matter.* https://arxiv.org/abs/2407.01502
+68. Acklam, P. J. (2003). *An algorithm for computing the inverse normal cumulative distribution function* (web note; coefficients reproduced in §4.1, verified against the reference values of §4.1). No DOI exists.
+69. Efron, B. (1987). Better Bootstrap Confidence Intervals. *JASA* 82(397). https://doi.org/10.1080/01621459.1987.10478410
+70. Guo, C., Pleiss, G., Sun, Y., Weinberger, K. Q. (2017). *On Calibration of Modern Neural Networks.* ICML 2017. https://arxiv.org/abs/1706.04599
+71. Biten, A. F. et al. (2019). *Scene Text Visual Question Answering* (ANLS). ICCV 2019. https://arxiv.org/abs/1905.13648
+72. Kuhn, H. W. (1955). The Hungarian method for the assignment problem. *Naval Research Logistics Quarterly* 2. https://doi.org/10.1002/nav.3800020109
+73. Everingham, M. et al. (2010). The Pascal Visual Object Classes (VOC) Challenge. *IJCV* 88. https://doi.org/10.1007/s11263-009-0275-4
+74. Järvelin, K., Kekäläinen, J. (2002). Cumulated gain-based evaluation of IR techniques. *ACM TOIS* 20(4). https://doi.org/10.1145/582415.582418
+75. Dhingra, B. et al. (2019). *Handling Divergent Reference Texts when Evaluating Table-to-Text Generation* (PARENT). ACL 2019. https://arxiv.org/abs/1906.01081
+76. Wiseman, S., Shieber, S. M., Rush, A. M. (2017). *Challenges in Data-to-Document Generation.* EMNLP 2017. https://arxiv.org/abs/1707.08052
+77. Šimsa, Š. et al. (2023). *DocILE Benchmark for Document Information Localization and Extraction.* ICDAR 2023. https://arxiv.org/abs/2302.05658
+78. Jaume, G., Ekenel, H. K., Thiran, J.-P. (2019). *FUNSD: A Dataset for Form Understanding in Noisy Scanned Documents.* ICDAR-OST 2019. https://arxiv.org/abs/1905.13538
+79. Dwork, C. et al. (2015). The reusable holdout: Preserving validity in adaptive data analysis. *Science* 349(6248). https://doi.org/10.1126/science.aaa9375
+80. Blum, A., Hardt, M. (2015). *The Ladder: A Reliable Leaderboard for Machine Learning Competitions.* ICML 2015. https://arxiv.org/abs/1502.04585
+81. Gao, L., Schulman, J., Hilton, J. (2023). *Scaling Laws for Reward Model Overoptimization.* ICML 2023. https://arxiv.org/abs/2210.10760
+82. Agrawal, L. A. et al. (2025). *GEPA: Reflective Prompt Evolution Can Outperform Reinforcement Learning.* https://arxiv.org/abs/2507.19457
+83. Pryzant, R. et al. (2023). *Automatic Prompt Optimization with "Gradient Descent" and Beam Search* (ProTeGi). EMNLP 2023. https://arxiv.org/abs/2305.03495
+84. Chen, T. Y. et al. (2018). Metamorphic Testing: A Review of Challenges and Opportunities. *ACM Computing Surveys* 51(1). https://doi.org/10.1145/3143561
+
+Where each is used: §4 [3–14], [69], [68]; §5 [27–29], [70]; §6 [71–73]; §7 [47], [74–76]; §8 per section; §10.1
+[17–26], [31–32]; §10.2 [36–37]; §10.3 [34–35], [84]; §10.4 [79–80]; §10.5 [81–83].
+
+---
+
+## 13. Items for the consistency pass
+
+These are places where this file needs a name or field that `03-data-contract.md` does not define yet. Nothing in this
+list may be implemented until the consistency pass resolves it; the rest of this file is complete.
+
+1. **Krippendorff's α and ECE** (§5.3, §5.4) are implemented and unit-tested in P2 but have no wire field
+   (`EvalJudgeAlignment` has none). Proposed fields: `alpha: float | None`, `ece: float | None` on
+   `EvalJudgeAlignment`.
+2. **Judge length bias** (§10.1 step 11) has no wire field. Proposed: `length_bias_r: float | None` on
+   `EvalMetricEstimate`.
+3. **Compare metric names** `tag:<tag>` (grader id `pass_rate`) and `usd_per_case`, `seconds_per_case` (grader id
+   `cost`, metric type `cost`) in `EvalCompareResponse.metrics` (§9.4 step 4) must be listed in
+   `03-data-contract.md` §4.
+4. **Service names** `services/summary.py::summarize_run` and `services/compare.py::compare_runs` and the new helper
+   modules of §0.1 (`agreement.py`, `matching.py`, `set_metrics.py`, `ranking.py`, `faithfulness.py`, `verdict.py`)
+   must be used by `05-backend-tasks.md`.
+5. **Message keys** `evals.plain.*` (§9.6) must be added to `messages.en.yaml` / `messages.fr.yaml` and to the front
+   i18n files.
+6. **Questionnaire columns** `Title`, `Answer`, `Status`, `Source`, `Quote` (§8.9) must be checked against the
+   existing questionnaire pipeline (`scripts.eval_excel_qa`) before P2-04; if they differ, the pipeline's names win
+   and this section is updated.
+7. **Comparison of unsettled runs** (§9.3 step 2) needs its error key in `03-data-contract.md` §6.
