@@ -167,7 +167,7 @@ Each challenge changed the design; the supporting papers are in `02-science.md` 
    their own style (Zheng et al. 2023; Panickssery et al. 2024). κ ≥ 0.6 is required before a judge metric can gate
    a verdict (D-054); pairwise judgements are asked in both orders (D-062).
 4. **Small samples cannot prove "no regression".** A 50-case quick check can detect only drops of roughly 17 points
-   at typical disagreement rates (`02-science.md` §4.11), so its verdict is capped (D-045).
+   at typical disagreement rates (`02-science.md` §4.17), so its verdict is capped (D-045).
 5. **Augmentation is for robustness, not for inflating the sample size.** Synthetic cases are reported separately and
    approved by humans (D-060, D-073); generated data under-represents rare cases (Shumailov et al. 2024).
 6. **Outcome-only scoring hides causes.** Trajectory and intent graders, trace bundles and failure clustering expose
