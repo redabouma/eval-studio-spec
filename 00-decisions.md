@@ -466,6 +466,19 @@ and fixture blobs, in `EvalsService.agent_deleted(agent_id)`; there are no forei
 Why: no toolkit table declares a FK; cascades live in services.
 Source: C R7, E7 (retention, cascades).
 
+**D-094 — A questionnaire workbook is one case (one trial fills the whole workbook); the spreadsheet grader's value is
+the row accuracy of that workbook and its per-row results go in the score's `details.rows`; the case's cluster is the
+workbook.**
+Why: B §2.9 counts rows as cases, which would make the agent fill the same workbook once per row; one trial per
+workbook with row accuracy as a bounded metric keeps the cost sane and still pairs cases by workbook.
+Source: B §2.9, C §2.5 (`SpreadsheetGrader`).
+
+**D-095 — Legacy graders (`tools`, `collab_document`, `plan`, `outcome`, `product`, `draft`, `response_judge`,
+`sub_agent_answer`) run only inside the CLI `EvalRunner`; the YAML importer maps legacy fields to expectation kinds by
+the fixed table of `03-data-contract.md` §3.3 rule 6 and drops the rest with a problem.**
+Why: stored cases hold only the 18 expectation kinds; the CLI keeps its byte-equal report.
+Source: C §2.5 (`legacy.py`), C §2.6 (`importers.py`), C §7.
+
 ---
 
 ## E. Graders and judges
@@ -958,7 +971,7 @@ Source: F §3.3.
 
 **D-206 — Risk flags are exactly `judge_only_gain` (the gain comes only from L3 metrics), `longer_answers` (mean
 response length grows > 30%), `touches_safety_rules` (the diff touches a line containing a safety keyword or a
-guardrail tool name), `many_candidates` (k > 3).**
+guardrail tool name), `many_candidates` (k > 3), `same_family_judge` (D-217).**
 Why: F §3.4, F §6.
 Source: F §3.4, F §6.
 
