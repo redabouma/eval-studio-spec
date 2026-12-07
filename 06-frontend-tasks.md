@@ -3,6 +3,8 @@
 Every task below is written so that it can be implemented without a design choice. Names, paths, signatures, words
 and tests are fixed. When something you need is missing, stop and ask (README rule 1). `00-decisions.md` and
 `03-data-contract.md` win over this file; this file wins over `appendix/source-plan.md` Part D.
+The user-visible copy that `09-user-flows.md` §2 fixes (C-001…C-235) is bound to the i18n keys of this file by the
+map of §7.4; the demo data the screens show is `07-mock-tasks.md` §F (contract: 09 §1).
 
 Contents:
 
@@ -10,7 +12,7 @@ Contents:
 - §1 Screen map: routes, query params, page components, facades
 - §2 Screen states (loading / empty / error / partial) and the expert view
 - §3 P1 — data contract (FE-001 … FE-009)
-- §4 P2 — guided product (FE-010 … FE-045), including the three reference flows
+- §4 P2 — guided product (FE-010 … FE-041), including the three reference flows
 - §5 P3 — trust and scale (FE-050 … FE-057)
 - §6 LATER — developer mode (FE-090 … FE-092, not built)
 - §7 i18n catalogue: every key, EN and FR
@@ -1752,11 +1754,12 @@ and the page component imports `EvalDemoBanner` from `@copilot/widgets`. The "pa
   where `coordinatesConfirmed` is a `signal(false)` that `CoordinateFacade.confirm()` sets through
   `imports.coordinatesConfirmed.set(true)` (and `choose` resets it to false).
 - **Tests:** `EV/coordinate.facade.spec.ts`: `it('starts on the detected convention')`, `it('draws the first document's boxes as percentages')`
-  (preview box `{ x0: 0.6536, y0: 0.0732, x1: 0.9150, y1: 0.0960 }` page 1 → highlight `{ x: 65.36, y: 7.32, width: 26.14, height: 2.28 }`),
+  (preview box `{ x0: 0.6503, y0: 0.077, x1: 0.902, y1: 0.0947 }` page 1 → highlight `{ x: 65.03, y: 7.7, width: 25.17, height: 1.77 }`),
   `it('asks for the documents when no fixture matches')`, `it('needs a new yes after another convention')`.
 - **Acceptance:** `make front-copilot-check`; with the mock: upload `samples/invoices-ground-truth.json` on the
-  Invoice dataset → the segmented control starts on "PDF points, from the bottom (detected)", the invoice shows its
-  six boxes on the words; choosing "Pixels, from the top" moves the boxes off the words (`onText` 0 of 6).
+  Invoice dataset → the segmented control starts on the PDF-points preset with the "Detected" badge, the first
+  invoice shows its five boxes on the words (`po_number` is absent there); choosing the pixels preset moves the boxes
+  off the words ("0 of 5 boxes sit on words").
 
 ### FE-026 — Wizard frame, state and step 1 (Examples)
 
@@ -1831,7 +1834,7 @@ and the page component imports `EvalDemoBanner` from `@copilot/widgets`. The "pa
   `WizardPage.providers` gives `ImportTarget` with `useFactory: () => wizardImportTarget(inject(WizardState), inject(WizardExamplesFacade))`
   (`datasetId = state.datasetId`, `outputType = state.outputType`, `ensure$ = examples.ensure$()`, `done = examples.imported`),
   defined in `EV/import-target.ts`.
-- **Components:**
+- **Components** (each in `EV/components/wizard/<name>/<name>.{ts,html}`):
   - `wizard-page` (`ak-wizard-page`, `providers: [WizardState, WizardFacade, WizardExamplesFacade, ImportFacade, ImportTarget (factory), CoordinateFacade, WizardChecksFacade, GoldenFacade, ChecklistFacade, WizardCalibrateFacade, WizardRunFacade]`):
     ```html
     <!-- MOCK(eval-studio): demo banner. Remove when the evals backend is live — plan Part K, task K-2. -->
@@ -2433,10 +2436,10 @@ and the page component imports `EvalDemoBanner` from `@copilot/widgets`. The "pa
 - **Tests:** `EV/extraction-view.facade.spec.ts`: `it('draws the expected boxes then the agent's')`, `it('words a hallucinated field')`.
   `EV/chart-view.facade.spec.ts`: `it('marks a value with no source')`. `EV/contract-view.facade.spec.ts`:
   `it('counts green, red and orange figures')`, `it('ticks clauses present in order')`.
-- **Acceptance:** `make front-copilot-check`; with the mock: `run-inv-v1-full?case=inv-03` shows the PDF with the
-  expected boxes and "wrong place" for `total_amount`; `run-sc-v2-full?case=sc-06` shows one value "came from
-  nowhere"; `run-ct-v4-full?case=ct-02` shows the amount in red with "expected 5,000,000" and the intent
-  "would have called erp.create_contract".
+- **Acceptance:** `make front-copilot-check`; with the mock: `run-inv-v1-full?case=INV-11` shows the PDF with the
+  expected boxes and the invented `po_number`; `run-sc-v2-full?case=CH-12` shows the 2021 value "not found in any
+  cited passage"; `run-ct-v4-full?case=C08` shows "EUR 5,000,000" as "Contradicts the ERP" (ERP: EUR 7,250,000) and
+  the intent "Would have called erp.create_contract …".
 
 ### FE-035 — Run log tab
 
@@ -2549,10 +2552,10 @@ and the page component imports `EvalDemoBanner` from `@copilot/widgets`. The "pa
   `it('caps a quick check to not enough evidence')` (fixture with warning `quick_check`), `it('offers Why is it worse only for regressed or inconclusive')`,
   `it('writes the baseline to the address')`, `it('shows p-values only in expert view')`.
   `EV/compare-config.facade.spec.ts`: word diff of two instructions; config lines from changes.
-- **Acceptance:** `make front-copilot-check`; with the mock, each of the five pairs of 07 §F.5 shows its verdict:
-  `run-inv-v2-full?baseline=run-inv-v1-full` "Better", `run-ct-v4-full?baseline=run-ct-v3-full` "Worse",
+- **Acceptance:** `make front-copilot-check`; with the mock, each of the five pairs of 09 §1.3 / 07 §F shows its
+  verdict: `run-inv-v2-full?baseline=run-inv-v1-full` "Better", `run-ct-v4-full?baseline=run-ct-v3-full` "Worse",
   `run-sc-v2-full?baseline=run-sc-v1-full` "No meaningful change", `run-sc-v3-full?baseline=run-sc-v2-full` "Not
-  worse (within tolerance)", `run-inv-v2-quick?baseline=run-inv-v1-quick` "Not enough evidence yet".
+  worse (within tolerance)", `run-inv-v2-quick?baseline=run-inv-v1-full` "Not enough evidence yet".
 
 ### FE-037 — Playground (`/eval-playground/<agentId>`)
 
@@ -2716,9 +2719,9 @@ and the page component imports `EvalDemoBanner` from `@copilot/widgets`. The "pa
 - **Tests:** `EV/wand.facade.spec.ts`: `it('starts a diagnosis and reads its session')`, `it('reads the session again when the wand job ends')`,
   `it('tries a proposal')`, `it('rejects with a reason')`, `it('opens a piece of evidence on its case')`,
   `it('says the server refusal')` (422 `evals.wand_nothing_to_fix`).
-- **Acceptance:** `make front-copilot-check`; with the mock: "Fix this" on `run-ct-v4-full` shows the cluster
-  "Template hard-codes the loan amount" with two pieces of evidence and one proposal; "Try it" moves it to
-  `quick_checked` with "Not enough evidence yet".
+- **Acceptance:** `make front-copilot-check`; with the mock: "Fix this" on `run-ct-v4-full` shows the cluster of
+  07 §F.8 (`wand-ct-1`) with its evidence and proposal P-1; "Try it" moves P-1 to `quick_checked` with "Not enough
+  evidence yet".
 
 ### FE-040 — Expert view sweep
 
@@ -2826,7 +2829,8 @@ and the page component imports `EvalDemoBanner` from `@copilot/widgets`. The "pa
 - **Tests:** `RV/review-item.facade.spec.ts`: `it('takes the next item')`, `it('unswaps a pairwise pick')` (swapped,
   pick 'a' → body pick 'b'), `it('moves on after a reserved item')`, `it('rates with 1 and 2')`, `it('says all done')`.
   `RV/i18n/messages.spec.ts` (EN/FR same keys).
-- **Acceptance:** `make front-copilot-check`; with the mock, the account chip shows "Reviews 7".
+- **Acceptance:** `make front-copilot-check`; with the mock, the account chip shows "Reviews" with 10 (6 + 4 items of
+  the two fixture queues, 09 §1.4).
 
 ### FE-051 — Judge builder and Align tab
 
@@ -2964,8 +2968,8 @@ and the page component imports `EvalDemoBanner` from `@copilot/widgets`. The "pa
 - **Tests:** `it('confirms on the final exam and shows a coarse verdict')`, `it('cannot apply before a spot check')`,
   `it('applies and offers the new version')`, `it('says the safety gate refusal')`, `it('unseals after asking')`.
 - **Acceptance:** with the mock, the full loop on Contract Drafter: Fix this → proposal → Try it (Not enough
-  evidence yet) → Confirm on final exam (looks 9 of 10 left → "Not worse (within tolerance)", interval +0 to +100
-  points) → Unseal (8 left) → tick the spot check → Apply → "Version 5 saved".
+  evidence yet) → Confirm on final exam ("Not worse (within tolerance)", likely between 0 and +100 points; 9 of 10
+  checks left) → Unseal (8 left) → tick the spot check → Apply → "Applied as version 5 (from version 4)".
 
 ### FE-056 — Expert P3 and error states
 
@@ -3298,3 +3302,427 @@ and the page component imports `EvalDemoBanner` from `@copilot/widgets`. The "pa
 | `candidates.reject` | string | Reject | Rejeter |
 | `candidates.edit` | string | Edit | Modifier |
 | `candidates.variantOf` | (caseId: string, relation: string) | `Made from ${caseId} (${relation})` | `Fait à partir de ${caseId} (${relation})` |
+
+### 7.4 Binding copy of `09-user-flows.md` §2 (overrides)
+
+`09-user-flows.md` §2 fixes the EN and FR text of every string the walkthroughs check (copy ids `C-001`…`C-235`).
+**Rule:** a key listed in the table below takes its EN and FR text verbatim from the named copy id of 09 §2 (the
+part of a `·`-separated cell given by the position in brackets, 1-based); when §7.1–§7.3 or §7.5–§7.10 write another
+text for that key, 09 wins. ICU placeholders of 09 become the function parameters of the key, in the order they
+appear; `{n, plural, one {…} other {…}}` becomes `pl(n, …)`. Keys marked NEW are added by this table to the area
+file named in brackets.
+
+| Key | Copy id | Key | Copy id |
+|---|---|---|---|
+| `hub.title` | C-001 | `mock.reset` (07, banner) | C-002 |
+| `expert.simple` / `expert.expert` | C-003 [1] / [2] | `hub.views.runs` … `hub.views.monitoring` | C-004 [1]…[5] |
+| `hub.newDataset` NEW [hub] | C-005 | `hub.col.agent` … `hub.col.when` (agent, dataset, scope, verdict, passRate, cost, when) | C-006 [1]…[7] |
+| `run.scope.quick` / `run.scope.full`, `toast.quickCheck` / `toast.fullRun` | C-007 [1] / [2] | `panel.title` | C-008 |
+| `panel.evaluate` / `panel.seeAll` / `panel.tryChange` | C-009 [1]…[3] | `panel.noneLine` | C-010 |
+| `panel.last` NEW (verdict: string, when: string) [hub] | C-011 | `toast.finished` (scope, pct: string) | C-012 |
+| `toast.see` | C-013 | `datasets.facts` | C-014 (tag part omitted when the tag is '') |
+| `review.chip` NEW [graders] | C-015 | `wizard.steps` (array of 5) | C-020 [1]…[5] |
+| `wizard.next` / `wizard.back` | C-021 | `wizard.produces` NEW [wizard] | C-022 |
+| `expect.kind.extraction` / `chart` / `contract` | C-023 / C-024 / C-025 | `wizard.uploadTile` / `wizard.sessionsTile` / `wizard.generateTile` | C-026 [1]…[3] |
+| `coords.addDocuments` | C-027 | `wizard.addAnswers` NEW [wizard] | C-028 |
+| `coords.question` | C-029 | `coords.pdf_points_bottom_left` … `coords.percent_top_left` | C-030 [1]…[4] |
+| `coords.onText` (on, all) | C-031 | `coords.detected` | C-032 |
+| `coords.yes` / `coords.noneFit` NEW | C-033 [1] / [2] | `coords.noneFitHelp` NEW | C-034 |
+| `import.ready` NEW (n, p) [datasets] | C-035 | `import.commitShort` NEW [datasets] | C-036 |
+| `wizard.checksTitle` | C-037 | `wizard.inferred` (type) | C-038 |
+| `wizard.addCheck` NEW | C-039 | `graders.comingSoon` | C-040 |
+| `wizard.calibrateTitle` / `wizard.calibrateLine` | C-041 / C-042 | `wizard.rated` (n) | C-043 |
+| `review.good` / `review.bad` (aria) | C-044 | `wizard.noJudge` | C-045 |
+| `wizard.variantsTitle` | C-046 | `wizard.variant.typo` … `distractor` | C-047 [1]…[5] |
+| `wizard.variantsUnavailable` NEW | C-048 | `wizard.quick` / `wizard.full` | C-049 |
+| `wizard.trialsLabel` | C-050 | `wizard.estimate` (minutes, cost, cases, k) | C-051 |
+| `wizard.mde` (cases, mde) | C-052 | `wizard.start` | C-053 |
+| `wizard.overBudget` (budget) | C-054 | `wizard.existingTile` (name) | C-055 |
+| `dataset.tab.cases` … (cases, files, import, candidates (n), versions, lineage) | C-060 [1]…[6] | `cases.views.quick` (n) | C-061 |
+| `cases.col.input` / `expected` / `tags` / `source` | C-062 | `cases.col.role` | C-063 |
+| `role.train` / `role.dev` / `role.holdout` | C-064 | `source.manual` … (manual, import, feedback, session, synth, augment, simulate, metamorphic) | C-065 [1]…[8] |
+| `files.col.file` / `kind` / `size` / `added` NEW | C-066 | `files.kind.document` … `client_answers` | C-067 |
+| `files.captured` | C-068 | `files.add` (no parameter) / `files.capture` | C-069 [1] / [2] |
+| `files.captureTitle` NEW | C-070 | `files.captureConsent` | C-071 |
+| `files.captureButton` NEW | C-072 | `files.capturedToast` NEW (name) | C-073 |
+| `candidates.accept` / `candidates.reject` | C-074 | `cases.needsExpectation` | C-075 |
+| `versions.tagAs` NEW / `versions.tagBaseline` | C-076 | `candidates.variantOf` → replaced by `caseEditor.variantLine` NEW (parent, transform) | C-077 |
+| `golden.open` NEW | C-078 | `golden.line` | C-079 |
+| `golden.capture` / `golden.approve` | C-080 | `checklist.title` NEW | C-081 |
+| `checklist.clausesTitle` / `fieldsTitle` / `forbiddenTitle` NEW / `styleTitle` NEW / `intentsTitle` | C-082 [1]…[5] | `checklist.addClause` / `addField` / `addForbidden` / `addIntent` NEW | C-083 |
+| `checklist.fieldRow` NEW (name, path) | C-084 | `checklist.intentRow` NEW (tool, arg, path) | C-085 |
+| `checklist.apply` | C-086 | `dataset.findGaps` | C-087 |
+| `run.status.queued` … `budget_exceeded` (03 order) | C-100 [1]…[9] | `run.checking` (done, total, min) | C-101 |
+| `run.checkingNoEta` (done, total) | C-102 | `run.spend` (spent, budget) | C-103 |
+| `run.cancel` / `run.cancelAsk` + `run.cancelText` / `run.cancelYes` | C-104 [1] / [2] / [3] | `verdict.goodLine` (agent, pct, n, low, high) | C-105 |
+| `verdict.badLine` (pct, bar) | C-106 | `verdict.unsureLine` (n, low, high) | C-107 |
+| `verdict.goodTitle` / `badTitle` / `unsureTitle` | C-108 | `run.partialLine` (done, total) | C-109 |
+| `run.section.checks` / `byTopic` / `byCheck` / `cost` / `failureGroups` / `cases` / `log` | C-110 [1]…[7] | `run.compareWith` / `run.rerun` / `wand.fixThis` / `run.exportJsonl` | C-111 [1]…[4] |
+| `run.incomplete` | C-112 | `run.uncalibrated` | C-113 |
+| `run.useWithCare` | C-114 | `run.calibrated` NEW | C-115 |
+| `run.flaky` NEW (n) | C-116 | `run.agentErrors` (n, kinds) | C-117 |
+| `error.kind.timeout` … `budget_cut` (six) | C-118 [1]…[6] | `cases.col.example` / `tags` / `result` / `score` / `time` / `cost` NEW | C-119 |
+| `cases.passed` / `cases.failed` / `cases.errored` | C-120 | `run.costFacts` NEW (p50, p95, perCase) | C-121 |
+| `fields.title` / `fields.col.correct` / `located` / `invented` | C-122 [1]…[4] | `fields.invented` NEW (n) | C-123 |
+| `log.none` | C-124 | `run.fingerprintLine` NEW (version, fingerprint) | C-125 |
+| `issues.none` / `issues.finding` | C-126 | `compare.notComparable` | C-127 |
+| `drawer.expected` / `actual` / `checks` / `trace` / `intents` / `rating` | C-130 [1]…[6] | `drawer.try` (n) | C-131 |
+| `fields.expectedBoxes` / `fields.agentBoxes` | C-132 | `fields.matches` / `near` / `wrongPlace` / `noBox` / `pageOnly` NEW | C-133 (and its IoU rule replaces `iouWord` of FE-018: `pageOnly` when the expected box is estimated) |
+| `fields.line` NEW (field, expected, actual, boxWord) | C-134 | `chart.provenanceTitle` / `fromCitation` / `fromCalculate` / `fromNowhere` | C-135 (the three words take no parameter; the file and quote are drawn beside them) |
+| `contract.match` / `contradicts` / `unknown` | C-136 (no count; the count is drawn in the badge after the word) | `contract.clause` NEW (clause, state) with states `present` / `missing` / `outOfOrder` | C-137 |
+| `drawer.wouldHaveCalled` (tool, args) | C-138 | `drawer.fixtureMissing` NEW (tool) | C-139 |
+| `expert.method.wilson` / `cluster_bootstrap` / `bootstrap` | C-140 / C-141 / C-142 | `drawer.comment` NEW / `drawer.makeCheck` / `drawer.send` | C-143 |
+| `drawer.expired` (days) | C-144 | `drawer.sealed` | C-145 |
+| `compare.baseline` / `compare.pickBaseline` NEW | C-150 | `compare.better` / `worse` / `flaky` / `same` (n) | C-151 |
+| `compare.higherIsBetter` / `lowerIsBetter` | C-152 | `compare.views.compact` / `full` / `diff` | C-153 |
+| `paired.betterLine` (better, worse, diff, low, high) | C-154 | `paired.worseLine` (worse, diff, low, high) | C-155 |
+| `paired.zeroTolerance` NEW (count, checks) | C-156 | `paired.sameLine` (diff, low, high, margin) | C-157 |
+| `paired.notWorseLine` (margin, diff, low, high) | C-158 | `paired.unsureLine` (better, worse, n, mde) | C-159 |
+| `compare.warning.quick_check` … `partial_run` | C-160 … C-166 | `paired.possibleRegression` (margin) | C-167 |
+| `expert.pairedStats` → replaced by `expert.compareStats` NEW (p, test, n) | C-168 | `compare.configTitle` (a, b) | C-169 |
+| `wand.whyWorse` | C-170 | `align.agrees` (agree, n) | C-171 |
+| `align.verdict.calibrated` / `use_with_care` / `uncalibrated` NEW | C-172 / C-173 / C-174 | `align.band.poor` … `almost_perfect` NEW | C-175 |
+| `grader.tab.about` / `builder` / `align` NEW | C-176 | `align.measure` / `align.askWand` | C-177 |
+| `review.progress` (done, total) | C-178 | `review.question` NEW / `review.good` / `review.bad` / `review.skip` | C-179 |
+| `review.pairQuestion` NEW / `review.pickA` / `review.tie` / `review.pickB` | C-180 | `review.allDone` | C-181 |
+| `review.shortcuts` | C-182 | `review.newQueue` NEW | C-183 |
+| `monitor.days` (7, 30, 90 as three keys `monitor.range7` / `range30` / `range90`) | C-184 | `monitor.alertLine` (points, when) | C-185 |
+| `monitor.mute` / `monitor.clear` / `monitor.openRun` NEW | C-186 | `monitor.state.firing` / `muted` / `ok` | C-187 |
+| `toast.alert` (agent, points) | C-188 | `monitor.create` / `monitor.every` NEW / `monitor.alertWhen` NEW | C-189 |
+| `play.check` / `play.save` / `play.discard` | C-190 | `play.unsaved` NEW | C-191 |
+| `play.saved` (version) | C-192 | `play.discardTitle` NEW / `play.discardYes` NEW | C-193 |
+| `wand.diagnoseTitle` / `wand.plain.diagnose` | C-200 [1] / [2] | `wand.cluster` NEW (name, size, share, hypothesis) | C-201 |
+| `wand.confidence.low` / `medium` / `high` | C-202 | `wand.propose` NEW / `wand.seeEvidence` NEW | C-203 |
+| `wand.target` (kind, ref, base) | C-204 | `wand.impactNone` | C-205 |
+| `wand.impactQuick` (diff, low, high) | C-206 | `wand.impactConfirmed` (verdict, low, high) | C-207 |
+| `wand.risk.judge_only_gain` … `same_family_judge` (`many_candidates` takes k) | C-208 | `wand.tried` NEW (k) | C-209 |
+| `wand.corrected` (no parameter) | C-210 | `wand.tryIt` / `wand.confirm` / `wand.apply` / `wand.reject` | C-211 |
+| `wand.looks` (left, budget) | C-212 | `wand.sessionBanner` NEW (spent, budget, left, budget2) | C-213 |
+| `wand.status.draft` … `applied` | C-214 | `wand.applyIntro` / `wand.unseal` / `wand.spotChecked` / `wand.applyButton` NEW | C-215 [1]…[4] |
+| `wand.applied` (version, parent) / `wand.undo` NEW | C-216 | `wand.rejectReason` NEW / `wand.reject` | C-217 |
+| `wand.ladderHeld` NEW | C-218 | `wand.explainTitle` / `wand.plain.explain_regression` | C-219 |
+| `wand.hypothesisLine` NEW (hunk, n, total) / `wand.tryUndo` NEW | C-220 | `wand.stopped` (reason) | C-221 |
+| `wand.stop.session_budget` … `applied` | C-222 | `wand.restoreText` NEW (parent, next) / `wand.restore` NEW | C-223 |
+| `expert.runStats` (value, low, high, method, n) | C-230 | `expert.reliability` NEW (k, value) | C-231 |
+| `expert.diffLine` NEW (diff, low, high, low90, high90, test, p) | C-232 | `expert.yaml` / `expert.rawJson` / `run.downloadCsv` / `run.exportJson` | C-233 |
+| `expert.test.mcnemar_exact` … `none` | C-234 | `run.exported` NEW (filename) | C-235 |
+
+Consequences on earlier tasks (binding): the hub's primary button is `hub.newDataset` (C-005) and calls
+`EvalsDesk.pickAgent()`; the coordinate step has a second button `coords.noneFit` that shows the line
+`coords.noneFitHelp` and keeps the import disabled; the golden capture is also opened from the dataset cases'
+row menu (`golden.open`, a `ui-dialog size="lg"` hosting `ak-wizard-golden` with `GoldenFacade` provided by
+`DatasetPage` for that case); the capture is a `ui-dialog` (`files.captureTitle`) holding the consent checkbox and
+`files.captureButton`, and a success toast `files.capturedToast`; Apply opens a dialog (`wand.applyIntro`,
+`wand.unseal`, `wand.spotChecked`, `wand.applyButton`); after Apply the card shows `wand.applied` with `wand.undo`
+asking `wand.restoreText`; the exported file name is `eval-run-${runId.slice(0, 8)}.jsonl` with toast `run.exported`.
+Simple-view numbers follow 09 §0.3 (`+33 points`, whole percents); `eval-format.ts` gains
+`pointsWord(diff: number, m): string` = sign + `Math.round(diff × 100)` + ` points` (EN) / ` points` (FR).
+
+### 7.5 `messages.wizard.ts`, `messages.runs.ts`, `messages.case.ts`, `messages.compare.ts`, `messages.graders.ts`, `messages.wand.ts`
+
+Every key named in FE-020…FE-055 and not in §7.1–§7.4 is listed here once (keys of §7.4 are not repeated).
+
+| Key | Type | EN | FR |
+|---|---|---|---|
+| `wizard.loading` | string | Loading the agent | Chargement de l'agent |
+| `wizard.agentMissing` | string | This agent is gone | Cet agent n'existe plus |
+| `wizard.agentUnread` | string | This agent could not be read | Impossible de lire cet agent |
+| `wizard.what` | string | evaluation | évaluation |
+| `wizard.title` | string | Evaluate this agent | Évaluer cet agent |
+| `wizard.stepsLabel` | string | Steps | Étapes |
+| `wizard.name` | string | Name of these examples | Nom de ces exemples |
+| `wizard.useSessions` | (n: number) | `Use ${n} ${pl(n, 'conversation', 'conversations')}` | `Utiliser ${n} ${pl(n, 'conversation', 'conversations')}` |
+| `wizard.checksLine` | string | We picked checks that fit what this agent produces. Turn off the ones you do not need. | Nous avons choisi des vérifications adaptées à ce que produit cet agent. Désactivez celles dont vous n'avez pas besoin. |
+| `wizard.suggesting` | string | Choosing the checks | Choix des vérifications |
+| `wizard.extractionNote` | string | Field values and their place on the page are both checked. | La valeur des champs et leur place sur la page sont vérifiées toutes les deux. |
+| `wizard.calibrateStart` | string | Show me 10 answers | Montrez-moi 10 réponses |
+| `wizard.agreement` | (agree: number) | = `align.agrees(agree, 10)` | = `align.agrees(agree, 10)` |
+| `wizard.variantsLine` | string | We also try your examples with small changes, to see whether the agent stays right. | Nous essayons aussi vos exemples avec de petits changements, pour voir si l'agent reste juste. |
+| `wizard.generated` | (n: number) | `${n} examples written: review them on the examples page before they count.` | `${n} exemples rédigés : relisez-les sur la page des exemples avant qu'ils comptent.` |
+| `golden.title` | string | Reference charts | Graphiques de référence |
+| `golden.skip` | string | Skip | Passer |
+| `golden.progress` | (done: number, total: number) | `${done} of ${total} approved` | `${done} sur ${total} approuvés` |
+| `golden.chartType` | string | Chart type | Type de graphique |
+| `checklist.worldTitle` | string | ERP records of each example | Enregistrements ERP de chaque exemple |
+| `checklist.order` | string | Order matters | L'ordre compte |
+| `checklist.intentsLine` | string | In tests, actions are never run: they are recorded and compared with this list. | En test, les actions ne sont jamais exécutées : elles sont enregistrées et comparées à cette liste. |
+| `checklist.clauseName` / `checklist.clauseRubric` / `checklist.fieldName` / `checklist.erpPath` / `checklist.tool` / `checklist.argument` | string | Clause · What a good clause says · Field · ERP path · Action · Argument | Clause · Ce que dit une bonne clause · Champ · Chemin ERP · Action · Argument |
+| `checklist.up` / `checklist.down` / `checklist.remove` | string | Move up · Move down · Remove | Monter · Descendre · Retirer |
+| `run.what` | string | evaluation | évaluation |
+| `run.loading` | string | Loading the evaluation | Chargement de l'évaluation |
+| `run.missing` | string | This evaluation is gone | Cette évaluation n'existe plus |
+| `run.unread` | string | This evaluation could not be read | Impossible de lire cette évaluation |
+| `run.sections` | string | Parts of the evaluation | Parties de l'évaluation |
+| `run.overview` | string | Overview | Vue d'ensemble |
+| `run.passRate` | string | Good answers | Bonnes réponses |
+| `run.running` | string | Running | En cours |
+| `run.progress` | (done: number, total: number) | `${done} of ${total} answers checked` | `${done} réponses vérifiées sur ${total}` |
+| `run.head` | (scope: string, k: number, version: number, dsVersion: number) | `${scope} · ${k} ${pl(k, 'try', 'tries')} per example · agent v${version} · examples v${dsVersion}` | `${scope} · ${k} ${pl(k, 'essai', 'essais')} par exemple · agent v${version} · exemples v${dsVersion}` |
+| `run.headExpert` | (seed: number, deff: string, effN: string, mde: string) | `seed ${seed} · design effect ${deff} · effective n ${effN} · MDE ${mde} pts` | `graine ${seed} · effet de plan ${deff} · n effectif ${effN} · EMD ${mde} pts` |
+| `run.templateDrift` | (version: number) | = 03 §8 `template_drift` EN | = 03 §8 `template_drift` FR |
+| `run.budgetCut` | string | The budget was reached: the results are partial. | Le budget a été atteint : les résultats sont partiels. |
+| `run.graderErrors` | (n: number) | `${n} ${pl(n, 'answer', 'answers')} could not be graded (left out, not counted as failures).` | `${n} ${pl(n, 'réponse', 'réponses')} n'ont pas pu être notées (écartées, non comptées comme échecs).` |
+| `run.failedTitle` | string | The evaluation failed | L'évaluation a échoué |
+| `run.failedLine` | (reason: string) | `Failed: ${reason}` | `Échec : ${reason}` |
+| `run.notGating` | string | Shown, not used for the verdict | Affiché, non utilisé pour le verdict |
+| `run.zeroTolerance` | string | Must never fail | Ne doit jamais échouer |
+| `run.ciLabel` | (pct: number, low: number, high: number) | `${pct}%, likely between ${low}% and ${high}%` | `${pct} %, probablement entre ${low} % et ${high} %` |
+| `run.metricExpert` | (value: string, low: string, high: string, method: string, n: number, missing: string, kappa: string) | `${value} [${low}, ${high}] ${method}, n=${n}, missing ${missing}` + (kappa ? `, κ = ${kappa}` : '') | `${value} [${low}, ${high}] ${method}, n=${n}, manquant ${missing}` + (kappa ? `, κ = ${kappa}` : '') |
+| `run.metrics` | string | = C-110 [1] | = C-110 [1] |
+| `run.breakdown` | string | = C-110 [2] | = C-110 [2] |
+| `run.noBreakdown` | string | No topic or check to split by | Aucun thème ou vérification pour répartir |
+| `run.p50` / `run.p95` / `run.perCase` / `run.total` | (value: string) | `Median ${v}` · `Slowest 5% ${v}` · `${v} per example` · `${v} in all` | `Médiane ${v}` · `5 % les plus lents ${v}` · `${v} par exemple` · `${v} au total` |
+| `run.openDataset` | string | Open the examples | Ouvrir les exemples |
+| `run.etaLeft` | (min: number) | `about ${min} min left` | `environ ${min} min restantes` |
+| `next.compare` | string | Compare with another version | Comparer avec une autre version |
+| `next.fixThis` | string | See what failed | Voir ce qui a échoué |
+| `next.runFull` | string | Run the full check | Lancer la vérification complète |
+| `next.moreExamples` | string | Add examples | Ajouter des exemples |
+| `verdict.noCluster` | string | not grouped yet | pas encore regroupé |
+| `paired.improved` … `paired.inconclusive` | string | D-040 EN words | D-040 FR words |
+| `paired.quickLine` | string | = C-160 | = C-160 |
+| `cases.checksCount` | (ok: number, ko: number) | `✓ ${ok} · ✗ ${ko}` | `✓ ${ok} · ✗ ${ko}` |
+| `cases.noTrials` | string | No answer yet | Aucune réponse pour l'instant |
+| `cases.trialsUnread` | string | The answers could not be read | Impossible de lire les réponses |
+| `cases.noTrialMatches` | string | No answer matches | Aucune réponse ne correspond |
+| `cases.outcome.all` / `passed` / `failed` | string | All · Passed · Failed | Toutes · Réussies · Échouées |
+| `checks.skipped` | string | Not graded: the answer was not valid | Non noté : la réponse n'était pas valide |
+| `checks.byPerson` | (who: string) | `Rated by ${who}` | `Noté par ${who}` |
+| `drawer.title` | (caseId: string) | `Example ${caseId}` | `Exemple ${caseId}` |
+| `drawer.tries` | string | Tries | Essais |
+| `drawer.intentsLine` | string | In tests the agent cannot change anything: these actions were recorded, not executed. | En test, l'agent ne peut rien modifier : ces actions ont été enregistrées, pas exécutées. |
+| `drawer.thanks` | string | Rating saved | Note enregistrée |
+| `fields.summary` | (p: number, r: number, f: number) | `Precision ${p}% · recall ${r}% · F1 ${f}%` | `Précision ${p} % · rappel ${r} % · F1 ${f} %` |
+| `fields.correct` / `fields.wrong` / `fields.missing` / `fields.hallucinated` | string | correct · wrong · missing · invented | correct · faux · manquant · inventé |
+| `fields.correctShare` / `fields.locatedShare` | (pct: number) | `${pct}%` | `${pct} %` |
+| `fields.estimatedNote` | string | This page has no text layer: its boxes are graded at page level only. | Cette page n'a pas de couche texte : ses cadres sont notés au niveau de la page. |
+| `chart.valid` | string | The chart can be drawn | Le graphique peut être dessiné |
+| `chart.invalid` | (reasons: string) | `The chart cannot be drawn: ${reasons}` | `Le graphique ne peut pas être dessiné : ${reasons}` |
+| `contract.metamorphic` | (relation: string, transform: string) | = C-077 with parent = relation, transform | = C-077 |
+| `compare.close` | string | Back to the evaluation | Retour à l'évaluation |
+| `compare.choice` | (version: number, scope: string, when: string) | `v${version} · ${scope} · ${when}` | `v${version} · ${scope} · ${when}` |
+| `compare.direction` | string | Direction | Sens |
+| `compare.before` / `compare.after` | string | Before · After | Avant · Après |
+| `compare.openToRead` | string | Open to read | Ouvrir pour lire |
+| `compare.notPaired` | (n: number) | `${n} ${pl(n, 'example was', 'examples were')} in one run only` | `${n} ${pl(n, "exemple n'était", "exemples n'étaient")} que dans une évaluation` |
+| `compare.noMetadata` | string | No extra information to split by | Aucune information en plus pour répartir |
+| `compare.byMetadata` | string | By information | Par information |
+| `diff.added` / `diff.removed` / `diff.changed` | string | added · removed · changed | ajouté · retiré · modifié |
+| `play.instructions` | string | Instructions | Instructions |
+| `play.model` / `play.dataset` | string | Model · Examples | Modèle · Exemples |
+| `play.templateModel` | string | The template's model | Le modèle du gabarit |
+| `play.empty` | string | Change something and run a quick check | Modifiez quelque chose et lancez une vérification rapide |
+| `play.noBaseline` | string | This agent has no finished evaluation on these examples yet: no comparison. | Cet agent n'a pas encore d'évaluation terminée sur ces exemples : pas de comparaison. |
+| `play.saveTitle` / `play.saveText` | string | Save as a new version? · The agent will run with this draft from now on. | Enregistrer comme nouvelle version ? · L'agent fonctionnera désormais avec ce brouillon. |
+| `grader.layer.L1` / `L2` / `L3` | string | Is it valid? · Is it right? · Is it good? (reviewer-AI) | Est-ce valide ? · Est-ce juste ? · Est-ce bon ? (correcteur IA) |
+| `grader.usedBy` | string | Used by | Utilisée par |
+| `builder.badVariable` | (name: string) | = 03 §6 `evals.judge_template_invalid` EN | = FR |
+| `builder.tryOnFive` | string | Try on 5 examples | Essayer sur 5 exemples |
+| `builder.criteria` / `builder.examples` / `builder.scale` / `builder.threshold` / `builder.template` | string | Criteria · Examples · Scale · Pass mark · Instructions to the reviewer-AI | Critères · Exemples · Échelle · Seuil · Consignes au correcteur IA |
+| `align.noLabelsYet` | string | No ratings yet: rate answers in the drawer or a review queue | Aucune note pour l'instant : notez des réponses dans le volet ou une file de relecture |
+| `align.needLabels` | (min: number, n: number) | = 03 §6 `evals.wand_too_few_labels` | = FR |
+| `align.proposed` | (before: string, after: string) | `Proposed rubric: agreement ${before} → ${after}` | `Grille proposée : accord ${before} → ${after}` |
+| `align.adopt` | string | Save as new reviewer-AI version | Enregistrer comme nouvelle version du correcteur IA |
+| `align.rebaseline` | string | = C-163 | = C-163 |
+| `align.kappaLine` | (band: string) | `Agreement: ${band}` | `Accord : ${band}` |
+| `monitor.off` | string | Monitoring is not turned on for this deployment | Le suivi n'est pas activé pour ce déploiement |
+| `monitor.noPoints` | string | No check has run yet | Aucune vérification n'a encore eu lieu |
+| `issues.failed` / `issues.find` | string | The failures could not be grouped · Group the failures | Les échecs n'ont pas pu être regroupés · Regrouper les échecs |
+| `issues.share` | (pct: number, size: number) | `${pct}% of failures · ${size} ${pl(size, 'answer', 'answers')}` | `${pct} % des échecs · ${size} ${pl(size, 'réponse', 'réponses')}` |
+| `issues.severity.low` / `medium` / `high` | string | minor · notable · serious | mineur · notable · sérieux |
+| `issues.status.new` / `persisting` / `fixed` | string | new · still there · fixed | nouveau · persistant · corrigé |
+| `wand.thinking` | string | Reading the answers… | Lecture des réponses… |
+| `wand.nothingFound` | string | Nothing to group: every answer passed | Rien à regrouper : toutes les réponses ont réussi |
+| `wand.budget` | (spent: string, budget: string) | `${spent} of ${budget} spent` | `${spent} dépensés sur ${budget}` |
+| `wand.likelyCause` | string | Likely cause: | Cause probable : |
+| `wand.evidence` | (caseId: string) | `Example ${caseId}` | `Exemple ${caseId}` |
+| `wand.confirmed` / `wand.hypothesis` | string | Confirmed by the test · Not tested yet | Confirmé par le test · Pas encore testé |
+| `wand.notConfirmed` | string | not yet confirmed on final exam | pas encore confirmé à l'examen final |
+| `wand.confirmLooks` | (left: number, budget: number) | `Confirm on final exam (${left} of ${budget} left)` | `Confirmer à l'examen final (${left} sur ${budget} restantes)` |
+| `wand.lookResult` | (verdict: string, low: string, high: string) | = C-207 | = C-207 |
+| `wand.unsealTitle` / `wand.unsealText` (left: number) | — | `See the final-exam answers?` · `This uses 1 final-exam check (${left} left).` | `Voir les réponses de l'examen final ?` · `Cela utilise 1 vérification de l'examen final (${left} restantes).` |
+| `wand.rollback` | string | = C-216 [2] | = C-216 [2] |
+| `wand.next.propose_edit` / `find_gaps` / `align_judge` / `structural` | string | Propose fix · Find gaps · Align judge · Suggest changes | Proposer une correction · Trouver les manques · Aligner le correcteur · Suggérer des changements |
+| `wand.plain.propose_edit` / `find_gaps` / `align_judge` / `structural` | string | Part F §5 sentences 2–6 (EN), FR translation: "Nous rédigeons quelques petites modifications…", "Nous suggérons de nouvelles questions…", "Le correcteur automatique n'est pas toujours d'accord…", "Nous vérifions si un modèle moins cher ou plus fort…" (each the full Part F §5 sentence) | as left |
+| `wand.gapsTitle` / `wand.alignTitle` / `wand.structuralTitle` | string | Find gaps · Align the reviewer-AI · Suggest changes | Trouver les manques · Aligner le correcteur IA · Suggérer des changements |
+| `wand.hunk` | (path: string) | `Change in ${path}` | `Changement dans ${path}` |
+| `wand.explains` | (n: number, total: number) | = C-220 [2] | = C-220 [2] |
+| `wand.share` | (pct: number, size: number) | = C-201 parts 2–3 | = C-201 |
+| `wand.component.instruction` / `skill` / `tool` / `source` / `model` | string | instructions · a skill · a tool · a source · the model | instructions · une compétence · un outil · une source · le modèle |
+
+### 7.6 Error words (`messages.runs.ts`, used by `error-words.ts`)
+
+| Key | EN line | EN action | FR line | FR action |
+|---|---|---|---|---|
+| `error.timeout` | The answer took longer than 5 minutes. | Try a smaller question or a faster model. | La réponse a pris plus de 5 minutes. | Essayez une question plus courte ou un modèle plus rapide. |
+| `error.model_error` | The AI model returned an error. | Run again; if it repeats, check the model. | Le modèle IA a renvoyé une erreur. | Relancez ; si cela se répète, vérifiez le modèle. |
+| `error.tool_error` | A tool failed while answering. | Open the steps to see which tool. | Un outil a échoué pendant la réponse. | Ouvrez les étapes pour voir lequel. |
+| `error.max_llm_calls` | The agent made too many AI calls. | Simplify the instructions or the task. | L'agent a fait trop d'appels IA. | Simplifiez les instructions ou la tâche. |
+| `error.cancelled` | The evaluation was cancelled before this answer. | Run again to check it. | L'évaluation a été annulée avant cette réponse. | Relancez pour la vérifier. |
+| `error.budget_cut` | The budget was reached before this answer. | Raise the budget or use a quick check. | Le budget a été atteint avant cette réponse. | Augmentez le budget ou faites une vérification rapide. |
+| `error.judge_unavailable` | The reviewer-AI could not answer: this grade is left out, not counted as a failure. | Run again later. | Le correcteur IA n'a pas pu répondre : cette note est écartée, non comptée comme un échec. | Relancez plus tard. |
+| `error.bad_output` | The answer could not be read by this check. | Look at the raw answer. | La réponse n'a pas pu être lue par cette vérification. | Regardez la réponse brute. |
+| `error.grader_bug` | This check failed on our side. | Report it; the grade is left out. | Cette vérification a échoué de notre côté. | Signalez-le ; la note est écartée. |
+
+### 7.7 Run-log lines (`messages.log.ts`)
+
+`log.<code>` for each code of 03 §8 is a function of the params named there, in that order, whose EN and FR text is
+the 03 §8 text with each ICU plural written with `pl` and `{fingerprint}` already shortened (D-033). Example:
+`log.run_prepared(version: number, fingerprint: string, shards: number)` → EN
+`` `Started on v${version} (fingerprint ${fingerprint}) · ${shards} ${pl(shards, 'batch', 'batches')}` ``.
+`log.none` = C-124, `log.unread` EN "The run log could not be read" / FR "Impossible de lire le journal".
+
+### 7.8 `RV/i18n/messages.ts` (review lib)
+
+Keys: `review.title` (= C-015), `review.progress`, `review.question`, `review.pairQuestion`, `review.good`,
+`review.bad`, `review.skip`, `review.pickA`, `review.tie`, `review.pickB`, `review.allDone`, `review.shortcuts`,
+`review.newQueue`, `review.rubric` (EN "What counts as good" / FR "Ce qui compte comme bon"), `review.answerA` (EN
+"Answer A" / FR "Réponse A"), `review.answerB` ("Answer B" / "Réponse B"), `review.comment` (= C-143 [1]),
+`review.makeCheck` (= C-143 [2]), `review.reserved` (= 03 §6 `evals.item_reserved`), `review.unread` and
+`review.noneTitle` (as §7.2). Texts from §7.4 where a copy id exists.
+
+---
+
+## 8. Chart builders
+
+All in `EV/model/`, pure, `import type` only; each returns `JSON.stringify(option)` or `''` when there is no data;
+never sets `title`; axis names and tooltips use words from `m`. `c` is `ChartColors`. Grid for every non-spark chart:
+`{ left: 8, right: 16, top: 16, bottom: 8, containLabel: true }`.
+
+### 8.1 `breakdown-bars.ts` — `breakdownOption(rows: readonly EvalBreakdown[], c: ChartColors, m: EvalsMessages): string`
+
+`''` when `rows.length === 0`. Rows sorted by `estimate.value` descending; category label
+`${label} (n=${cases})`. The interval is drawn as two stacked bars (a custom `renderItem` cannot travel as JSON):
+```ts
+{
+  grid, tooltip: { trigger: 'axis' },
+  xAxis: { type: 'value', min: 0, max: 1 },
+  yAxis: { type: 'category', inverse: true, data: ['Pricing (n=14)', …] },
+  series: [
+    { type: 'bar', name: m.run.passRate, barGap: '-100%', data: [{ value: 0.84, itemStyle: { color: c.series[0] } }, …] },
+    { type: 'bar', stack: 'ci', silent: true, itemStyle: { color: 'transparent' }, data: lows },
+    { type: 'bar', stack: 'ci', silent: true, barWidth: 2, itemStyle: { color: c.text }, data: highs.map((h, i) => h - lows[i]) },
+  ],
+}
+```
+Spec: three series; `series[1].data[i] === low`; `series[1].data[i] + series[2].data[i]` equals `high` (toBeCloseTo 10);
+sorted order; `''` for `[]`.
+
+### 8.2 `confusion-heatmap.ts` — `confusionOption(cm: EvalConfusionMatrix, c, m): string`
+
+`''` when `labels.length === 0`. Cell value = row-normalised share `counts[i][j] / Σ_j counts[i][j]` (0 when the row
+sums to 0), rounded to 3 decimals; label shows `Math.round(v × 100) + '%'` as a string in `data[k][3]`.
+```ts
+{
+  grid, tooltip: { position: 'top' },
+  xAxis: { type: 'category', name: m.run.predictedAxis, data: labels },
+  yAxis: { type: 'category', name: m.run.expectedAxis, data: labels, inverse: true },
+  visualMap: { min: 0, max: 1, show: false, inRange: { color: c.sequential } },
+  series: [{ type: 'heatmap', data: [[j, i, share, '84%'], …], label: { show: true, formatter: '{@[3]}' } }],
+}
+```
+(`run.predictedAxis` EN "What the agent said" / FR "Ce qu'a dit l'agent"; `run.expectedAxis` EN "What was expected" /
+FR "Ce qui était attendu".) Spec: rows sum to 1; an empty row gives zeros; label of 0.8421 is `84%`.
+
+### 8.3 `latency-histogram.ts` — `latencyOption(cost: EvalCostSummary, c, m): string`
+
+`''` when `latencyHistogram.counts` sums to 0. Bin label `${edges[i].toFixed(1)}–${edges[i+1].toFixed(1)} s`.
+```ts
+{ grid, tooltip: { trigger: 'axis' },
+  xAxis: { type: 'category', data: binLabels }, yAxis: { type: 'value', minInterval: 1 },
+  series: [{ type: 'bar', data: counts, itemStyle: { color: c.series[0] },
+    markLine: { symbol: 'none', data: [{ xAxis: binOf(p50), name: m.run.p50Mark }, { xAxis: binOf(p95), name: m.run.p95Mark }] } }] }
+```
+`binOf(v)` = the label of the bin with `edges[i] ≤ v < edges[i+1]` (the last bin includes its upper edge). Also
+exported: `binsOf(values: readonly number[], n: number): EvalHistogram` (equal width between min and max; one bin
+when min = max). Spec: bins sum to n; p50 mark in the right bin; `''` for zero counts.
+
+### 8.4 `forest-plot.ts` — `forestOption(primary: EvalPairedVerdict, metrics: readonly EvalMetricComparison[], c, m): string`
+
+Rows: the primary first (name `m.run.passRate` when `metric === 'pass_rate'`), then each metric with status not
+`not_comparable`. Colour: `diff.low > 0` → `c.good`; `diff.high < 0` → `c.bad`; else `c.neutral`. Values in points
+(× 100, one decimal).
+```ts
+{ grid, tooltip: { trigger: 'item' },
+  xAxis: { type: 'value', name: m.compare.pointsAxis },          // EN "Change in points" / FR "Écart en points"
+  yAxis: { type: 'category', inverse: true, data: names },
+  series: [
+    { type: 'scatter', symbolSize: 10, data: [{ value: [diffPts, i], itemStyle: { color } }, …],
+      markLine: { symbol: 'none', silent: true, lineStyle: { color: c.neutral, type: 'dashed' }, data: [{ xAxis: 0 }] } },
+    { type: 'lines', coordinateSystem: 'cartesian2d', data: [{ coords: [[lowPts, i], [highPts, i]], lineStyle: { color, width: 2 } }, …] },
+  ] }
+```
+Spec: a row whose CI is above 0 is green, below red, crossing grey; the line endpoints equal `[low×100, high×100]`;
+the 0 markLine exists; `''` is never returned (the primary always exists).
+
+### 8.5 `trend-line.ts` — `trendOption(series: EvalMonitorSeries, c, m, opts?: { spark?: boolean; threshold?: number | null }): string`
+
+`''` when fewer than 2 points. x = `when(at)` short date; band = two stacked lines: base `low` (transparent, no area)
+and span `high − low` with `areaStyle: { color: c.series[0], opacity: 0.15 }`, `stack: 'band'`, `lineStyle: { opacity: 0 }`.
+```ts
+{ grid: spark ? { left: 0, right: 0, top: 2, bottom: 2 } : grid,
+  tooltip: spark ? undefined : { trigger: 'axis' },
+  xAxis: { type: 'category', show: !spark, data: dates, boundaryGap: false },
+  yAxis: { type: 'value', show: !spark, min: 0, max: 1 },
+  series: [
+    { type: 'line', stack: 'band', symbol: 'none', lineStyle: { opacity: 0 }, data: lows },
+    { type: 'line', stack: 'band', symbol: 'none', lineStyle: { opacity: 0 }, areaStyle: { color: c.series[0], opacity: 0.15 }, data: spans },
+    { type: 'line', name: m.run.passRate, symbol: spark ? 'none' : 'circle', itemStyle: { color: c.series[0] }, data: values,
+      markLine: threshold == null ? undefined : { symbol: 'none', data: [{ yAxis: threshold }] } },
+  ] }
+```
+`undefined` keys are dropped by `JSON.stringify`. Spec: spark has no axes shown and height-independent grid;
+`lows[i] + spans[i] === high[i]`; threshold line present only when given; one point → `''`.
+
+### 8.6 `metadata-bars.ts` — `byMetadataOption(rows: readonly EvalCompareRow[], key: string, c, m): string`
+
+Groups rows by `String(metadata[key] ?? m.compare.noValue)` (EN "(none)" / FR "(aucune)"); per group pass rate of
+A = mean of `a.passRate` over rows with `a`, same for B. `''` when `key` is '' or no row has the key.
+```ts
+{ grid, tooltip: { trigger: 'axis' }, legend: { top: 0 },
+  xAxis: { type: 'category', data: groups }, yAxis: { type: 'value', min: 0, max: 1 },
+  series: [{ type: 'bar', name: m.compare.before, data: aRates, itemStyle: { color: c.neutral } },
+           { type: 'bar', name: m.compare.after, data: bRates, itemStyle: { color: c.series[0] } }] }
+```
+
+### 8.7 `expected-chart.ts` — `expectedChartOption(e: EvalChartExpectation, c): string`
+
+Categories = `e.xOrder` when given, else the union of the series' keys in first-seen order. Chart type `pie` →
+`{ series: [{ type: 'pie', data: categories.map((k) => ({ name: k, value: series[0].data[k] ?? 0 })) }] }`; any
+other type (`bar`, `line`, `scatter`, and every `equivalentTypes` member) →
+```ts
+{ grid, tooltip: { trigger: 'axis' }, legend: { top: 0 }, color: c.series,
+  xAxis: { type: 'category', data: categories }, yAxis: { type: 'value', name: e.unit ?? '' },
+  series: e.series.map((s) => ({ type: chartType, name: s.name, data: categories.map((k) => s.data[k] ?? null) })) }
+```
+
+### 8.8 `golden.ts` — `goldenOption(rows: readonly FigureRow[], chartType: string, c): string`
+
+Builds an `EvalChartExpectation` with `chartExpectationOf(rows, chartType)` and returns
+`expectedChartOption(that, c)`; `''` when `rows` is empty.
+
+### 8.9 `cost-accuracy.ts` — `costAccuracyOption(points: readonly { name: string; usd: number; passRate: number; low: number; high: number; current: boolean }[], c, m): string`
+
+(P3, structural suggestions.) `''` when empty.
+```ts
+{ grid, tooltip: { trigger: 'item' },
+  xAxis: { type: 'value', name: m.wand.costAxis },      // EN "Cost per example ($)" / FR "Coût par exemple ($)"
+  yAxis: { type: 'value', name: m.run.passRate, min: 0, max: 1 },
+  series: [{ type: 'scatter', symbolSize: 12, data: points.map((p) => ({ name: p.name, value: [p.usd, p.passRate], itemStyle: { color: p.current ? c.neutral : c.series[0] } })) },
+           { type: 'lines', coordinateSystem: 'cartesian2d', data: points.map((p) => ({ coords: [[p.usd, p.low], [p.usd, p.high]] })) }] }
+```
+
+Every builder spec also asserts `JSON.parse(result)` succeeds and contains no `title` key.
+
+---
+
+## 9. Gates checklist per task family
+
+| Family | Before marking done |
+|---|---|
+| Toolkit models, clients, facades (FE-001…FE-009) | `make front-check`; `make docs-check` once the backend models exist (`0 differ`) |
+| `@copilot/ui` pieces (FE-011…FE-015) | ≤ 120 lines each, injects nothing but the allowed tokens, a story each, `make front-copilot-check`, `make front-storybook` shows them |
+| Widgets (FE-016) | `make front-copilot-check` |
+| Feature facades and components (FE-010, FE-017…FE-057) | components ≤ 120 lines, no input/output/effect/subscribe; facades ≤ 300 lines (split by region when close: e.g. `run-page.facade.ts` → move the words to `EV/model/run-words.ts`); every message key in EN and FR (`messages.spec.ts`); no literal word (`check_templates.py`); `make front-copilot-check` |
+| Flows | with the mock (07) running, the walkthroughs of `09-user-flows.md` for the task's flows pass |
+| Phase end | P2: FE-041 smoke; P3: FE-057 smoke |
