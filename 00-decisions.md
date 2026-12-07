@@ -1327,3 +1327,37 @@ Config keys live under `evals:` in the agent config (`EvalsConfig`, `package/eva
 | mock trial step | `250` ms | constant | D-246 |
 | chart height / sparkline height | `240` / `48` px | constant | D-225 |
 | ETA warm-up | `3` trials done | constant | D-233 |
+
+## O. Decisions fixed while writing the task files (binding, same weight as A–N)
+
+These rules settle gaps found while 01–10 were being written. Each one is binding.
+
+| Id | Rule | Why | Source |
+|---|---|---|---|
+| D-300 | Bootstrap intervals use BCa when the resample unit (clusters, else cases) count is ≥ 50, otherwise the percentile method. | BCa corrects bias and skew once enough units exist; percentile is more stable on small samples. | 02 §4 |
+| D-301 | Significance thresholds: the primary metric and Holm-corrected gating metrics use p_adjusted < 0.05. The informational per-tag/per-section list uses Benjamini–Hochberg with q = 0.10. The D-043 wording "p_adjusted < 0.05" applies to primary/Holm metrics only. | Settles the conflict between D-043 and D-049. | 02 §9 |
+| D-302 | When k > 1, a case counts as *passing* for discordance counting (McNemar tables, flipped-case lists) when strictly more than half of its trials pass. | Gives one deterministic binary label per case. | 02 §5 |
+| D-303 | The contract fact extractor uses the exact regular expressions in 02 §8 (contract) for amounts, dates, rates and identifiers. No other extractor is used. | Deterministic, testable L2 check. | 02 §8 |
+| D-304 | Cost estimate with no prior run: 8,000 prompt tokens, 1,000 completion tokens, 4 model calls and 30 s per trial. | The pre-flight budget check needs a defined value. | 05 BE-022 |
+| D-305 | Uploading a fixture whose name already exists in the dataset replaces the old fixture and writes a new dataset version. | No error code exists for duplicates; replacing is the expected behaviour. | 05 BE-030 |
+| D-306 | Fixture not found returns HTTP 404 (`evals.fixture_not_found`). 03 §6 wins over 03 §3.1. | Consistent with every other not-found key. | 05 BE-030 |
+| D-307 | Creating a case with status `archived` is refused with 422 `evals.case_not_active`. | Archived is only reachable by archiving. | 05 |
+| D-308 | Services that need two writes in one transaction call one atomic store method (`create_with_version`, `update_with_version`, `add_run(…, then=…)`, `set_roles`). Services never open transactions themselves. | The repo's `@transactional` needs a `db` attribute that services do not have. | 05 |
+| D-309 | `figure` and `coerce_figures` are imported from the `visuals` package root (re-exported there). | `check_layout` allows cross-ability imports only through the package root. | 05 |
+| D-310 | Sandbox code lives in `evals/services/sandbox/` (not `evals/sandbox/`). Shared job constants live in `evals/models/jobs.py`. `RunSettlement` is defined in `evals/models/run.py`, and `models/pipeline.py` imports it from there. | `check_layout` allows only the nine standard folders at an ability root. | 08 §4, 05 |
+| D-311 | New config keys with today's behaviour as defaults: `outbox.event_types.include` = `[]`, `outbox.event_types.exclude` = `[]`, `outbox.drain_s` = 0, `server.ready_checks` = `["db"]`, `evals.model_rpm` = 60. | Needed by the dedicated worker (OPS-017) and the eval throttle. | 08, 03 |
+| D-312 | Tool effects: editing the session's own documents, charts and artifacts is `none`; only state shared beyond the session is `write`. The sandbox gate is the `TOOL_GATE` context variable that wraps the tool callable inside ADK's `FunctionTool`. MCP actions are gated before ADK confirmation, so they become intents without a confirmation pause. | Chart and contract evals must still produce their outputs; approved confirmations must still become intents. | 08 SBX-001/004 |
+| D-313 | Chart golden capture has no endpoint of its own. It is a playground run (D-230) followed by `PATCH …/cases/{case_id}` with the corrected chart expectation. A case awaiting its reference carries the tag `needs-reference`. | Reuses existing routes. | 05 §5, 09 F2 |
+| D-314 | The Apply spot-check on holdout answers uses *unseal*, which costs one holdout look. | Holdout per-case answers are sealed (403) otherwise. | 09 F3 |
+| D-315 | The Contract Drafter demo's holdout verdict is "Not worse (within tolerance)", not "Better". Three holdout cases can never reach p < 0.05. Apply is allowed on non_inferior (D-207). | Follows the real formulas. | 09 §1 |
+| D-316 | Demo numbers: 07 fixtures are authoritative, and 09 §1.3 was corrected to match them (R-I3 upper 85%, R-S3 lower ≈72%, R-S3 p = 0.505). | Values computed with the real formulas. | 07 §F.12 |
+| D-317 | Box overlay shows expected and predicted boxes one set at a time with a toggle ("Expected" / "Agent"), because `mca-aiw-pdf-view` draws highlights in a single style. Mock pixel convention: 1 px = 1 pt (72 dpi). | Reuses the existing viewer unchanged. | 06, 07 |
+| D-318 | The demo banner's reset action injects the mock's `MockState` optionally from the widget. No extra token is added (only `EVAL_PROGRESS_SOURCE` and `EVALS_DEMO` are permanent seams). | Keeps exactly two permanent seams. | 07 |
+| D-319 | Dataset page `tab` values are `cases`, `files`, `versions`, `import`, `candidates`, `lineage`. | Includes the Files tab required by the flows. | 06, 09 |
+| D-320 | A contract checklist stores the literal ERP values in each case's expectation (no placeholder syntax). | 03 defines no placeholder for fixture references. | 07 |
+| D-321 | Compare metric names include `tag:<tag>`, `usd_per_case` and `seconds_per_case`; plain-language sentences use the `evals.plain.*` message keys; comparing runs that have not settled returns 409 `evals.run_not_settled`. | Items left open by 02 §13. | 02 §13 |
+| D-322 | Wire fields for judge calibration: `JudgeAlignment` carries `krippendorffAlpha`, `ece` and `lengthBiasR` (all `number \| null`). | Items left open by 02 §13. | 02 §13 |
+| D-323 | IoU wording: IoU ≥ 0.5 → "matches"; 0.1 ≤ IoU < 0.5 → "near"; IoU < 0.1 → "wrong place". | Plain-language box result. | 09 F1 |
+| D-324 | Makefile gains `tool-effects` (runs `scripts/check_tool_effects.py`, included in `check`) and `front-copilot-eval-flows` (runs `scripts/copilot_eval_flows.py` against the mock). | Gates required by 08 and 10. | 09, 10 |
+
+**Note for implementers:** where a task file and this section disagree, this section wins. Items D-321 and D-322 add fields and keys that 03 does not list yet: add them in the same tasks that implement 03's models (BE-003 / FE-001) and its message files.

@@ -135,11 +135,11 @@ Run labels (R-xx) are names used in this file only.
 |---|---|---|---|---|---|---|
 | R-I1 | Invoice Extractor v1 | Full, 1 | Finished | **42%** (10 of 24) | 24%–61% (Wilson) | banner Too early to tell; Correct 78% (94/120), Located 71% (85/120), 3 hallucinated fields; cost $0.62 |
 | R-I2 | Invoice Extractor v2 | Full, 1, baseline R-I1 | Finished | **75%** (18 of 24) | 55%–88% (Wilson) | banner Too early to tell; Correct 92% (110/120), Located 88% (106/120), 1 hallucinated field; verdict **Better**: 8 better, 0 worse, 16 same; Δ +33 points, likely between ≈+17 and ≈+54; `p = 0.008` (exact McNemar, b = 0, c = 8) |
-| R-I3 | Invoice Extractor v2 | Quick, 1, baseline R-I1 | Finished | 70% (14 of 20) | 48%–86% (Wilson) | verdict **Not enough evidence yet** (quick cap, D-045): 6 better, 0 worse on the 20 shared examples; warnings `quick_check`, `dataset_differs`; MDE 32 points |
+| R-I3 | Invoice Extractor v2 | Quick, 1, baseline R-I1 | Finished | 70% (14 of 20) | 48%–85% (Wilson) | verdict **Not enough evidence yet** (quick cap, D-045): 6 better, 0 worse on the 20 shared examples; warnings `quick_check`, `dataset_differs`; MDE 32 points |
 | R-I4 | Invoice Extractor v1 | Full, 1 | Cancelled | — | — | cancelled after 9 of 24 answers; partial summary 9 answers |
 | R-S1 | Stats Charts v1 | Full, 3 | Finished | **83%** (30 of 36 answers) | ≈64%–100% | banner Too early to tell; flaky 2 |
 | R-S2 | Stats Charts v2 | Full, 3, baseline R-S1 | Finished | **83%** | ≈64%–100% | verdict **No meaningful change**: 0 better, 0 worse, 10 same, 2 flaky; Δ 0 points, likely between 0 and 0; margin ±2 points; one provenance failure (`CH-12`) |
-| R-S3 | Stats Charts v3 | Full, 3, baseline R-S2 | Finished | **89%** (32 of 36) | ≈69%–100% | verdict **Not worse (within tolerance)**: 2 better, 0 worse, 10 same; Δ +6 points, likely between ≈0 and ≈+14 (90%: ≈0 to ≈+11); `p = 0.500` (sign-flip permutation) |
+| R-S3 | Stats Charts v3 | Full, 3, baseline R-S2 | Finished | **89%** (32 of 36) | ≈72%–100% | verdict **Not worse (within tolerance)**: 2 better, 0 worse, 10 same; Δ +6 points, likely between ≈0 and ≈+14 (90%: ≈0 to ≈+11); `p = 0.505` (sign-flip permutation) |
 | R-S4 | Stats Charts v3 | Quick, 1 | Finished | 83% (10 of 12) | 55%–95% (Wilson) | metric "Chart readability" **Not enough grades** (judge unavailable on 2 of 12 answers, missing share 17%); run log shows `shard_retried` (batch 1, attempt 2) and `judge_unavailable` (2) |
 | R-C1 | Contract Drafter v3 | Full, 3 | Finished | **97%** (32 of 33) | ≈91%–100% | intents: 33 recorded `erp.create_contract`, 0 executed |
 | R-C2 | Contract Drafter v4 | Full, 3, baseline R-C1 | Finished | **79%** (26 of 33) | ≈55%–100% | verdict **Worse**: 0 better, 2 worse (`C08`, `V01`), 8 same, 1 flaky (`C05`); zero-tolerance check "Facts match the ERP" has 6 new failures on 2 examples; Δ −18 points, likely between ≈−45 and 0 |
@@ -904,7 +904,7 @@ the full compare view. The badge tone follows D-224.
    **[N]**; the forest-plot row is grey **[S]**.
 4. **Not worse (within tolerance).** Open R-S3 (Stats Charts v3).
    **Screen:** badge **"Not worse (within tolerance)"**, tone good **[N]**; C-158 "The new version is at most 2 points
-   worse and may be better (+6 points, likely between 0 and +14 points)." **[N]**; expert: "p = 0.500 (sign-flip
+   worse and may be better (+6 points, likely between 0 and +14 points)." **[N]**; expert: "p = 0.505 (sign-flip
    permutation), n = 12 paired" and the 90% interval [0.000, +0.111] **[N]**.
 5. **Worse.** Open R-C2 (Contract Drafter v4).
    **Screen:** badge **"Worse"**, tone bad **[N]**; C-155 and C-156 as in F3 step 18 **[N]**; the button **"Why is it
