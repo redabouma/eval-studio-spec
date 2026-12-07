@@ -78,37 +78,47 @@ Contents:
 ### 0.3 The seam with `08-ops-sandbox.md`
 
 `08-ops-sandbox.md` owns the pipeline and sandbox tasks, with ids `OPS-nnn` and `SBX-nnn` (its §0.5). This file
-references them by those ids and never re-specifies them. `08` §0.4 lists the pieces of this file it calls; they are
-implemented here with **exactly** those names and signatures:
+references them by those ids and never re-specifies them. The ports 08 declares live in **`evals/models/pipeline.py`**
+(08) and the job constants in **`evals/models/jobs.py`** (08, OPS-004); this file imports them from there.
 
-| Name 08 calls | Implemented here in | Contract |
+**What 05 implements for 08 (exact names and signatures):**
+
+| Name | Implemented in | Contract (08 section) |
 |---|---|---|
-| `EvalsConfig`, `EvalsWandConfig` | BE-002 | every `evals.*` key of 00 §N |
+| `EvalsConfig`, `EvalsWandConfig` | BE-002 | every `evals.*` key of 00 §N, including `sandbox` (08 §0.4) |
 | every table class | BE-004 | 04 |
-| `EvalsService.start_run(body, ident)` | BE-022 | inserts the run row (`status="queued"`) and calls `RunPipeline.publish_prepare` (OPS-006) in the same transaction |
+| `EvalsService.start_run(body, ident)` | BE-022 | inserts the run row (`status="queued"`) and calls `RunPipeline.publish_prepare(run)` in the same transaction (08 §0.4, OPS-006) |
 | `EvalsService.cancel_run(run_id, ident)` | BE-022 | owner check, then `RunPipeline.cancel(run_id, user_id=ident.user_id)` (OPS-008) |
-| `EvalsService.agent_deleted(agent_id)` | BE-021 | deletes the agent's eval rows and calls `RetentionService.delete_runs(run_ids)` (OPS-015) for bundle and artifact keys |
-| `TrialRunner` + `grade_all` | BE-013, BE-012 | wrapped by 08's `TrialWork` port (OPS-007); BE-022 also ships `TrialExecutor`, the composition of the two that OPS-007 may call |
-| `RunStats.summarize(run_id) -> RunSettlement` | BE-023 (`evals/services/run_stats.py`) | finalize (OPS-008); `RunSettlement` is the frozen dataclass of 08 §0.4, defined in `evals/models/run.py` (BE-011) |
-| `messages.en.yaml` / `messages.fr.yaml` | BE-005 | including the 20 `evals.log.<code>` keys |
+| `EvalsService.agent_deleted(agent_id)` | BE-021 | rows, then `RetentionService.delete_runs(run_ids)` (OPS-015) |
+| `EvalsService.pipeline` | BE-026 | the `RunPipeline` (OPS-006 facade) `build_evals` builds with the constructor arguments OPS-006/007/008 list |
+| `EvalsService.job_handlers()` | BE-026 (+ each P2/P3 task) | `dict[str, handler]` of every built P2/P3 job, keyed by the event-type constants of `evals/models/jobs.py` (OPS-004 `wire_eval_jobs`) |
+| `build_evals(...)` returns None when `config.evals.sandbox` | BE-026 | OPS-004 step 6 |
+| `RunPlanner.plan(run: EvalRunRow) -> RunPlan` | BE-022 (`evals/services/run_planning.py`) | OPS-006 port |
+| `TrialWork.run(agent: SandboxAgent, ctx: TrialContext) -> TrialOutcome`, `TrialWork.errored(ctx, *, kind, message, started_at) -> TrialOutcome` | BE-022 (`EvalTrialWork` in `evals/services/trial_work.py`, over `TrialRunner` BE-013 + `grade_all` BE-012) | OPS-007 port |
+| `CaseSource.cases(dataset_id, version, case_ids) -> dict[str, JsonObject]` | BE-021 (`VersionService`) | OPS-007 port |
+| `RunStats.summarize(run_id) -> RunSettlement`, `RunStats.on_settled(run, settlement)` | BE-023 (`evals/services/run_stats.py`) | OPS-008 port; `RunSettlement` is 08's dataclass (08 §0.4) |
+| `RunExportSource.manifest(run_id)`, `.trial_refs(run_id)` | BE-043 (`DatabaseRunStore`) | OPS-014 port |
+| `FixtureWriter.add_json(dataset_id, *, kind, name, content, captured, created_by)` | BE-030 (`FixtureService`) | SBX-008 port |
+| `messages.en.yaml` / `messages.fr.yaml` | BE-005 | the 20 `evals.log.<code>` keys of 03 §8 (written by OPS-010) |
 
-What this file **uses** from 08 (never re-implemented here):
+**What 05 uses from 08 (never re-implemented here):**
 
 | 08 task | What it provides | Where 05 meets it |
 |---|---|---|
-| OPS-001, OPS-002, OPS-003 | traffic class, context stamps, eval throttle and breakers, metrics, structured logs | nothing to call: 08's handlers set the context around the whole handler body |
-| OPS-004 | `evals/models/jobs.py` (event-type constants, `fairness_key`), payloads, registrations | job-starting routes call the port `EvalJobs` (BE-011), implemented by OPS-004 over the outbox |
-| OPS-005 | the run ledger: atomic counters (`trials_done`, `spent_usd`, `shards_done`, `events_seq`) | 05's `RunStore` (BE-020) never increments counters |
-| OPS-006, OPS-007, OPS-008 | prepare (key shuffle D-133, shards), shard (sandbox, trials, writes), finalize/cancel/dead letters | `RunPipeline.publish_prepare`, `RunPipeline.cancel` |
-| OPS-009 | in-run budget: spend increments, 80 % warning, budget cut, token cap | the **start-time** refusals of D-140/D-143/D-145 are 05's (BE-022) |
-| OPS-010 | run-log writer and progress publisher (`eval_progress`, `eval_run_settled`) | 05 reads `eval_run_events` for route 40 (BE-043) |
-| OPS-011 | the `evalRun` server key and its exclusions (D-183) | BE-019 adds only `agentVersion` |
-| OPS-012 | trace-bundle writer, full capture of steps | 05 reads bundles (routes 45, 46) through `EvalBlobs` + `EvalTraceBundle.model_validate_json` (BE-027) |
-| OPS-013 | digests and redaction | the port `WandEvidence` (BE-011), implemented by OPS-013 |
-| OPS-014 | JSONL export, `adk-toolkit eval bundle` | route 41 calls the port `RunExporter` (BE-011), implemented by OPS-014 |
-| OPS-015 | retention sweep, `RetentionService.delete_runs` | `agent_deleted`, dataset delete |
-| SBX-001…SBX-006 | `@tool(effects)`, `sandbox.yaml` at `evals/services/sandbox/`, `SandboxFactory`, `SandboxGate`, providers, hermeticity | the sandbox instance reaches 05 code as a `TrialAgent` (BE-011) |
-| SBX-007, SBX-008 | replay MCP, capture mode | `FixtureReader` (BE-011), `CaptureService` request side (BE-044) |
+| OPS-001…OPS-003 | traffic class, stamps, eval throttle and breakers, metrics, log events | nothing to call: 08's handlers set the context around each handler body |
+| OPS-004 | `evals/models/jobs.py`, payload classes (`EvalJobPayload`…), registrations, `wire_eval_jobs` | 05's job publisher `OutboxEvalJobs` (BE-026) publishes `EvalJobPayload` with OPS-004's aggregate/idempotency table; 05's handlers receive `TypedOutboxEvent[EvalJobPayload]` |
+| OPS-005 | `RunLedger`: atomic counters, `events_seq`, done keys, idempotent trial writes | 05's `RunStore` never increments counters and never writes trials |
+| OPS-006…OPS-008 | prepare, shard, finalize, cancel, dead letters (`RunPipeline`) | `publish_prepare`, `cancel` |
+| OPS-009 | in-run budget, kill switches | the **start-time** refusals of D-140/D-143/D-145 are 05's (BE-022) |
+| OPS-010 | run-log writer, `ProgressSink`, `ProgressPublisher` (`eval_progress`, `eval_run_settled`) | 05's `EvalNotifier` (BE-011) is implemented over 08's `ProgressSink` (BE-026); 05 reads `eval_run_events` for route 40 |
+| OPS-011 | `EVAL_RUN_KEY` and its exclusions | BE-019 adds only `AGENT_VERSION_KEY` |
+| OPS-012 | `BundleWriter`, `BundleReader`, artifact copy | 05 reads bundles (routes 45–46) with `gzip` + `EvalTraceBundle.model_validate_json` over `EvalBlobs` |
+| OPS-013 | digests and redaction | the port `WandEvidence` (BE-011), implemented over OPS-013 in BE-026 |
+| OPS-014 | `BundleExport.lines(run_id)`, CLI `eval bundle` | route 41 streams `BundleExport.lines` (BE-043) |
+| OPS-015 | `RetentionService.delete_runs`, sweep | `agent_deleted`, dataset delete |
+| OPS-017 | worker role | nothing |
+| SBX-001…SBX-006 | effects, `sandbox.yaml` at `evals/services/sandbox/`, `SandboxFactory`, `SandboxAgent`, `SandboxGate`, `GateRecorder`, providers, hermeticity | `EvalTrialWork.run` adapts the `SandboxAgent` + the trial's `GateRecorder` to the `TrialAgent` view of BE-011 |
+| SBX-007, SBX-008 | replay MCP, capture (`evals/services/sandbox/capture.py::CaptureService.handle`) | 05 validates the capture request and publishes the job (BE-044); 05's `job_handlers()` includes SBX-008's handler |
 
 Rule for the implementer: when a 05 task needs a 08 piece that is not built yet, its test uses the fake of §0.5; the
 production wiring of that piece is done by the 08 task, not by the 05 task.
@@ -130,8 +140,8 @@ src/adk_agentic_toolkit/evals/
 │   ├── db/   __init__.py datasets.py judges.py runs.py ops.py wand.py                                    # BE-004
 │   ├── case.py  result.py  plans.py  drafts.py  sub_agents.py  retrieval.py  fixtures.py  ports.py      # BE-001 (moved)
 │   ├── calls.py                # BE-013: CallTrace (tool calls with args and results)
-│   ├── grading.py  trial.py  run.py                                                                     # BE-011
-│   ├── store_ports.py  run_ports.py                                                                     # BE-011
+│   ├── grading.py  trial.py  run.py  store_ports.py  run_ports.py                                       # BE-011
+│   ├── jobs.py  pipeline.py    # 08 (OPS-004 constants; pipeline ports of OPS-005…OPS-014, SBX-003/004)
 ├── helpers/                                               # tach layer: ports — pure, numpy only
 │   ├── clock.py snapshot.py templating.py paths.py                                                      # BE-006
 │   ├── stats.py stats_tests.py                                                                          # BE-007
@@ -141,8 +151,8 @@ src/adk_agentic_toolkit/evals/
 │   ├── chart_values.py mermaid.py                                                                       # BE-033
 │   ├── kmeans.py                                                                                        # BE-050
 │   └── report.py  report_runs.py                                                                        # BE-001 (moved), BE-028
-├── prompts/  __init__.py judge.md judge_v2.md behaviour_label.md pairwise.md section_judge.md clause_judge.md
-│             chart_readability.md fact_check.md insight_label.md augment.md synth_question.md simulate_user.md
+├── prompts/  __init__.py judge.md judge_v2.md behaviour_label.md pairwise.md fact_check.md chart_readability.md
+│             insight_label.md augment.md synth_question.md simulate_user.md
 │             wand_facets.md wand_diagnose.md wand_explain.md wand_propose.md wand_gaps.md wand_align.md wand_structural.md
 ├── services/                                              # tach layer: application
 │   ├── runner.py  sub_agents.py  retrieval.py  datasets.py                                              # BE-001 (moved)
@@ -154,16 +164,19 @@ src/adk_agentic_toolkit/evals/
 │   ├── evals_service.py  dataset_service.py  case_service.py  version_service.py  run_service.py
 │   │   run_planning.py  compare.py  estimate.py  run_reads.py  judge_service.py                         # BE-021…BE-023, BE-038
 │   ├── importers.py  import_tabular.py  import_documents.py                                             # BE-024
-│   ├── suggest.py  from_feedback.py  fixture_service.py  capture.py                                     # BE-025, BE-041, BE-030, BE-044
+│   ├── suggest.py  from_feedback.py  fixture_service.py  fixture_pages.py  capture_requests.py          # BE-025, BE-041, BE-030, BE-044
+│   ├── mappers.py  rating_service.py  notifier.py  summary_parts.py  compare_parts.py                   # BE-021, BE-038, BE-026, BE-023
 │   ├── align.py  pairwise_service.py  insights.py  monitor.py  review.py                                # P2/P3
-│   ├── augment.py  synth.py  simulate.py  replay.py                                                     # P3
-│   ├── run_stats.py  summary.py  trial_executor.py                                                    # BE-022, BE-023
+│   ├── augment.py  synth.py  simulate.py                                                                # P3 (replay = SBX-004/007/008)
+│   ├── run_stats.py  summary.py  trial_work.py  job_publisher.py                                      # BE-022, BE-023, BE-026
+│   ├── pipeline/               # 08 OPS-004…OPS-015 (prepare, shard, finalize, progress, retention, export)
 │   ├── sandbox/                # 08 SBX-002…SBX-007 (sandbox.yaml, factory, gate, replay_mcp)
-│   └── wand/  __init__.py context.py session.py diagnose.py explain.py propose.py gaps.py align.py
-│              structural.py loop.py confirm.py
-├── infra/  __init__.py  stores/  __init__.py database_dataset_store.py database_run_store.py
-│           database_trial_store.py database_judge_store.py database_ops_store.py database_wand_store.py rows.py
-└── api/  __init__.py routes.py run_routes.py ops_routes.py wand_routes.py sse.py                         # BE-027 …
+│   └── wand/  __init__.py context.py session.py mappers.py diagnose.py explain.py propose.py risk.py
+│              gaps.py align.py structural.py loop.py confirm.py
+├── infra/  __init__.py  stores/  __init__.py database_dataset_store.py database_case_store.py
+│           database_run_store.py database_trial_store.py database_judge_store.py database_ops_store.py
+│           database_wand_store.py rows.py
+└── api/  __init__.py routes.py run_routes.py ops_routes.py wand_routes.py responses.py                   # BE-027 …
 ```
 
 `08-ops-sandbox.md` §0.1 resolves D-161/D-168 to `evals/services/sandbox/sandbox.yaml` and
@@ -185,10 +198,10 @@ when it passes 400 lines) and are imported as `from fakes.evals import …`. Dat
 | `FakeJudgeFactory(judge)` | `JudgeFactory` | `completer(model)` returns `judge` and appends `model` to `.models` |
 | `FakeTrialAgent(script: dict[str, FakeTurn])` | `TrialAgent` | `chat_stream` yields the events of `script[utterance]` (`FakeTurn(response, tools=[(name, args, result)], error=None, sleep=0.0, products=[], citations=[], intents=[], artifacts=[], flags=[], model="m1")`); records `.metadata_seen`, `.released`, `.sessions` |
 | `MemoryDatasetStore`, `MemoryRunStore`, `MemoryTrialStore`, `MemoryJudgeStore`, `MemoryOpsStore`, `MemoryWandStore` | the store ports of BE-011 | dict-backed; the same semantics as the database stores, including insert-or-ignore on `(run_id, case_id, trial_index)` and atomic counters under an `asyncio.Lock` |
-| `FakeJobs` | `EvalJobs` | records `(kind, ref_id, owner, params)` in `.published`; `prepare()` records `("prepare", run_id, owner, {})`; `cancel()` returns `self.cancel_result` (default 0) |
+| `FakeJobs` | `EvalJobs` | records `(kind, ref_id, owner, params)` in `.published` and returns an `EvalJobAccepted` with `job_id = f"job{n}"` |
 | `FakeNotifier` | `EvalNotifier` | records every event in `.events` as `(owner, event)` |
-| `FakePipeline` | `RunPipeline` | records `publish_prepare(run_id, owner)` and `cancel(run_id, user_id)` calls in `.calls`; `cancel` returns `self.claimed` (default `False`) |
-| `FakeRetention` | `RetentionService` | records `delete_runs(run_ids)` calls |
+| `FakePipeline` | `PipelinePort` | records `("publish_prepare", run.run_id, run.owner)` and `("cancel", run_id, user_id)` in `.calls` |
+| `FakeRetention` | `RetentionPort` | records `delete_runs(run_ids)` calls; returns `len(run_ids)` |
 | `FakeBlobs` | `EvalBlobs` | dict of key → `(bytes, content_type)` |
 | `FakeAgentVersions(versions: dict[tuple[str, int], ResolvedAgent])` | `AgentVersions` | `resolve` returns the entry, raising the same errors as the real one |
 | `FakeEmbedder(vectors: dict[str, list[float]])` | `Embedder` | `embed(texts)` returns `vectors[text]`, else `[0.0, 0.0]` |
@@ -508,7 +521,7 @@ copy the "Rule" column of 00 §N as the reason). Line budget: ≈ 110.
   copies every `UserAgent` field through `model_dump`; check that it does and add the field to the copy if not).
 - `scripts/check_model_pairs.py`: replace `for f in sorted(SRC.rglob("models/api.py")):` by
   `for f in sorted([*SRC.rglob("models/api.py"), *SRC.rglob("models/api/[!_]*.py")]):` (D-024). Nothing else.
-- `evals/models/__init__.py`: also re-export `vocab` names? **No** — wire models are imported from
+- `evals/models/__init__.py` does not re-export the wire models or vocabularies: wire models are imported from
   `adk_agentic_toolkit.evals.models.api`, vocabularies from `adk_agentic_toolkit.evals.models.vocab`.
 
 **Run the verification steps of 03 §9 (V-1…V-5, V-12) and apply their fallbacks exactly as written there.**
@@ -917,7 +930,9 @@ mirrored pairs).
 
 ### BE-011 — Domain models and ports (C P1-04 models part; 08 §0.4 `RunSettlement`)
 
-**Goal:** the few domain classes no wire model covers, and every port the services depend on.
+**Goal:** the few domain classes no wire model covers, and every port the services depend on. (`RunPlan`,
+`TrialOutcome`, `TrialContext`, `SandboxAgent`, `GateRecorder` and the other pipeline types are 08's, in
+`evals/models/pipeline.py`; 05 imports them.)
 
 **Depends on:** BE-003, BE-004.
 
@@ -1086,13 +1101,14 @@ class RunSpec(BaseModel):
 
 @dataclass(frozen=True)
 class RunSettlement:
-    """08 §0.4, verbatim: what finalize (OPS-008) writes and announces."""
-    summary: JsonObject
-    passed: int
-    total: int
-    pass_rate: float | None
-    banner: str | None
-    verdict: str | None
+    """08 §0.4 verbatim ("written by 05, read here"): what finalize (OPS-008) writes and announces. Defined here;
+    08's ``evals/models/pipeline.py`` imports it from ``evals.models.run``."""
+    summary: JsonObject          # EvalRunSummaryInfo dump, snake_case
+    passed: int                  # trials with outcome "passed"
+    total: int                   # trials written
+    pass_rate: float | None      # headline (D-060), None when no trial
+    banner: str | None           # EvalRunBanner
+    verdict: str | None          # EvalVerdictOutcome vs baseline, None without one
 
 @dataclass(frozen=True)
 class DatasetCounts:
@@ -1210,7 +1226,8 @@ class JudgeFactory(Protocol):
         """A completer on *model* ("" = the default judge model, D-107) at ``evals.judge_temperature`` (D-061)."""
 
 class TrialAgent(EvaluableAgent, Protocol):
-    """The sandbox instance a trial runs on (built by SBX-003, adapted by OPS-007)."""
+    """What ``TrialRunner`` drives: 08's ``SandboxAgent`` (SBX-003) plus the trial's ``GateRecorder`` (SBX-004), seen
+    through the adapter ``SandboxTrialAgent`` (BE-022); ``LegacyAgent`` (BE-014) for the CLI."""
     async def citations(self, session_id: str) -> list[JsonObject]: ...
     async def intents(self, session_id: str) -> list[EvalIntentInfo]: ...
     async def artifacts(self, session_id: str) -> tuple[list[EvalTrialArtifact], dict[str, bytes]]: ...
@@ -1225,22 +1242,26 @@ class AgentVersions(Protocol):
         ``user_agents.template_gone`` (409)."""
     async def instructions_diff(self, agent_id: str, version_a: int, version_b: int) -> EvalConfigDiff: ...
 
-class RunPipeline(Protocol):
-    """Implemented by OPS-006 / OPS-008."""
-    async def publish_prepare(self, run_id: str, *, owner: str) -> None: ...
+class PipelinePort(Protocol):
+    """The part of 08's ``RunPipeline`` (OPS-006/OPS-008) the services call; ``RunPipeline`` satisfies it."""
+    async def publish_prepare(self, run: EvalRunRow) -> None: ...
     async def cancel(self, run_id: str, *, user_id: str) -> None: ...
 
-class RetentionService(Protocol):
-    """Implemented by OPS-015."""
-    async def delete_runs(self, run_ids: Sequence[str]) -> None: ...
+class RetentionPort(Protocol):
+    """The part of 08's ``RetentionService`` (OPS-015) the services call."""
+    async def delete_runs(self, run_ids: Sequence[str]) -> int: ...
 
 class EvalJobs(Protocol):
-    """Implemented by OPS-004: publishes the outbox event of *kind* (``evals.<kind>`` with ``wand_x`` →
-    ``evals.wand.x``) on aggregate *ref_id* with ``fairness = fairness_key(owner)``, priority −10."""
+    """Implemented by 05's ``OutboxEvalJobs`` (BE-026): publishes ``EvalJobPayload(job_id=uuid4().hex, owner,
+    fairness=fairness_key(owner), ref_id, params)`` (OPS-004) of the event type of *kind* (``"insights"`` →
+    ``INSIGHTS``, ``"wand_diagnose"`` → ``WAND_DIAGNOSE``, … the constants of ``evals/models/jobs.py``) on aggregate
+    *ref_id* with ``idempotency_key = job_id``, ``correlation_id = ref_id``, ``priority = EVAL_PRIORITY``; returns
+    ``EvalJobAccepted(job_id, kind, ref_id, accepted_at)``."""
     async def start(self, kind: EvalJobKind, ref_id: str, *, owner: str, params: JsonObject) -> EvalJobAccepted: ...
 
 class EvalNotifier(Protocol):
-    """``evals_changed`` and ``eval_alert`` on the owner's app stream (03 §7.1); implemented in BE-026."""
+    """``evals_changed`` and ``eval_alert`` on the owner's app stream (03 §7.1); implemented in BE-026 over 08's
+    ``ProgressSink`` (OPS-010)."""
     async def changed(self, owner: str, event: EvalChangedEvent) -> None: ...
     async def alert(self, owner: str, event: EvalAlertEvent) -> None: ...
 
@@ -1261,10 +1282,6 @@ class WandEvidence(Protocol):
     async def run_digest(self, run_id: str) -> str: ...
     async def step(self, trial_id: str, span_id: str) -> EvalBundleStep | None: ...
     def redact(self, text: str) -> str: ...
-
-class RunExporter(Protocol):
-    """Implemented by OPS-014 (D-197)."""
-    def lines(self, run_id: str) -> AsyncIterator[bytes]: ...
 
 class RatedAnswer(Protocol):
     """Structural view of ``sessions`` ``MessageFeedback`` (no import of ``sessions``)."""
@@ -1581,7 +1598,7 @@ class TrialRunner:
         """One ``tool_call`` step per call (``tool``, ``args``, ``result``, ``latency_ms = seconds·1000``,
         ``parent_span_id`` = the span of the parent call), one ``pause`` step per ``paused_on`` entry, one ``error``
         step when the turn errored; every string field cut to ``bundle_max_chars`` with ``truncated=True``.
-        ``span_id`` is ``""`` here; ``TrialExecutor`` (BE-022) sets ``f"{trial_id}:{seq}"`` on steps and calls."""
+        ``span_id`` is ``""`` here; ``EvalTrialWork`` (BE-022) sets ``f"{trial_id}:{seq}"`` on steps and calls."""
 ```
 
 **Reuses:** `services/runner.py` (`_go_on`, `_approve_and_run`, `_collect`, `_MOST_PLANS` — copied logic, the legacy
@@ -2167,7 +2184,7 @@ def detached[R: SQLModel](row: R) -> R:
 Implementation rules (beyond the port docstrings):
 - `DatabaseRunStore.add_run(row, *, then: Callable[[EvalRunRow], Awaitable[None]] | None = None)` — **this is the
   one signature change from the BE-011 port** (update the port too): inside one `@transactional` method it adds
-  the row, flushes, then `await then(row)`; `EvalsService.start_run` passes `RunPipeline.publish_prepare` as
+  the row, flushes, then `await then(row)`; `EvalsService.start_run` passes `pipeline.publish_prepare` as
   `then`, so `OutboxService.publish` (itself `@transactional`) joins the same transaction (08 §0.4).
 - `DatabaseTrialStore.add_trial`: insert-or-ignore on `uq_eval_trials_key` exactly as
   `outbox/infra/stores/database_outbox_store.py` does (`_insert_or_ignore_sqlite` with `sqlite_insert(...)
@@ -2228,17 +2245,20 @@ class EvalsDeps:
     judges: JudgeStore
     agents: AgentVersions
     registry: GraderRegistry
-    pipeline: RunPipeline
-    retention: RetentionService
+    pipeline: PipelinePort
+    retention: RetentionPort
     jobs: EvalJobs
     notifier: EvalNotifier
     blobs: EvalBlobs
     owns_agent: Callable[[str, str], Awaitable[bool]]      # (agent_id, user_id) → the caller owns it
     feedback: FeedbackSource | None = None                 # P2 (BE-041)
     evidence: WandEvidence | None = None                   # P2 (BE-045)
-    exporter: RunExporter | None = None                    # P2 (BE-043)
+    exporter: BundleExport | None = None                   # P2 (BE-043; 08 OPS-014's class)
     ops: OpsStore | None = None                            # P3 (BE-050)
     wand: WandStore | None = None                          # P2 (BE-045)
+    outbox: OutboxPort | None = None                       # P3 monitor scheduling (08's OutboxPort, BE-051)
+    capture_handler: Callable[..., Awaitable[None]] | None = None   # P2: SBX-008 CaptureService.handle
+    tool_effects: Mapping[str, str] = field(default_factory=dict)   # P2: tool → effects, for capture_precheck
 
 class EvalsService:
     """The API's use cases. Each area is a sub-service attribute the routes call (``evals.datasets.create(…)``);
@@ -2385,7 +2405,7 @@ Tests build the service with the memory fakes (`fakes.evals`) and a real `defaul
 
 ---
 
-### BE-022 — Runs: planning, estimate, start, cancel, reads, `TrialExecutor` (C P1-14, P1-17 part; 03 §3.2; D-140…D-151)
+### BE-022 — Runs: planning, estimate, start, cancel, reads, `RunPlanner`, `EvalTrialWork` (C P1-14, P1-17 part; 03 §3.2; D-140…D-151)
 
 **Goal:** everything a run needs on the request side, the one-trial composition OPS-007 calls, and the run reads.
 
@@ -2393,9 +2413,9 @@ Tests build the service with the memory fakes (`fakes.evals`) and a real `defaul
 
 **Files:** `evals/services/run_planning.py` (≈ 300: `RunPlanner`), `estimate.py` (≈ 200: `Estimator`),
 `run_service.py` (≈ 330: `EvalRunService`), `run_reads.py` (≈ 300: `RunReads` — trials, turns, bundle, SSE),
-`trial_executor.py` (≈ 200: `TrialExecutor`); `evals/models/run_ports.py` gains `AppEventFeed`; tests
-`tests/evals/services/test_run_planning.py`, `test_estimate.py`, `test_run_service.py`, `test_run_reads.py`,
-`test_trial_executor.py`.
+`trial_work.py` (≈ 360: `SandboxTrialAgent`, `EvalTrialWork`); `evals/models/run_ports.py` gains `AppEventFeed`;
+tests `tests/evals/services/test_run_planning.py`, `test_estimate.py`, `test_run_service.py`, `test_run_reads.py`,
+`test_trial_work.py`.
 
 ```python
 # evals/models/run_ports.py (added)
@@ -2419,7 +2439,15 @@ class PlannedRun:
 class RunPlanner:
     def __init__(self, deps: EvalsDeps, datasets: DatasetService, versions: VersionService) -> None: ...
 
-    async def plan(self, body: EvalRunBody, owner: str, *, purpose: EvalRunPurpose | None = None,
+    async def plan(self, run: EvalRunRow) -> RunPlan:
+        """08's ``RunPlanner`` port (OPS-006), called by prepare: ``spec = RunSpec.model_validate(run.spec)``;
+        ``keys`` = ``EvalTrialKey(case_id, i)`` for each ``spec.case_ids`` (position order) and ``i`` in
+        ``range(spec.trials)``, trial index ascending — not shuffled (OPS-006 shuffles); ``RunPlan(agent_id,
+        agent_version, agent_fingerprint, fingerprint=run.fingerprint, spec=run.spec, keys, cases=len(case_ids),
+        trials, seed, template_drift=run.template_drift)``. The agent version is re-checked with ``agents.resolve``
+        (a version deleted since the start raises its ``NotFoundError``, which OPS-006 turns into a failed run)."""
+
+    async def plan_request(self, body: EvalRunBody, owner: str, *, purpose: EvalRunPurpose | None = None,
                    monitor_id: str | None = None, proposal_id: str | None = None,
                    case_ids: Sequence[str] | None = None, check_budgets: bool = True) -> PlannedRun:
         """03 §3.2 in order. Steps (each a private method ≤ 60 lines):
@@ -2504,12 +2532,12 @@ class EvalRunService:
         ...
 
     async def estimate(self, body: EvalRunBody, ident: RequestIdentity) -> EvalCostEstimate:
-        """Route 35: ``planner.plan(body, ident.user_id, check_budgets=False)`` (all other refusals apply) then
+        """Route 35: ``planner.plan_request(body, ident.user_id, check_budgets=False)`` (all other refusals apply) then
         ``Estimator.estimate`` of the planned run; nothing is written except a dataset version when the working
         set changed (D-079 b)."""
     async def start(self, body: EvalRunBody, ident: RequestIdentity) -> EvalRunInfo:
-        """Route 36: ``plan`` then ``runs.add_run(row, then=lambda r: pipeline.publish_prepare(r.run_id,
-        owner=r.owner))`` (one transaction, 08 §0.4); returns ``run_info(row)`` (202)."""
+        """Route 36: ``plan_request`` then ``runs.add_run(row, then=pipeline.publish_prepare)`` (one transaction,
+        08 §0.4); returns ``run_info(row)`` (202)."""
     async def start_as(self, body: EvalRunBody, owner: str, *, purpose: EvalRunPurpose, monitor_id: str | None = None,
                        proposal_id: str | None = None, case_ids: Sequence[str] | None = None,
                        check_budgets: bool = True) -> EvalRunRow:
@@ -2556,40 +2584,58 @@ class RunReads:
 ```
 
 ```python
-# evals/services/trial_executor.py
-@dataclass(frozen=True)
-class TrialPlan:
-    run: EvalRunRow
-    spec: RunSpec
-    case: EvalCaseSnapshot
-    trial_index: int
-    shard: int
+# evals/services/trial_work.py
+class SandboxTrialAgent(TrialAgent):
+    """08's ``SandboxAgent`` + the trial's ``GateRecorder`` seen as a ``TrialAgent``: every ``EvaluableAgent``
+    method delegates to ``sandbox.evaluable``; ``intents`` → ``recorder.intents``; ``flags`` →
+    ``sorted(recorder.flags)``; ``artifacts`` → ``sandbox.artifacts(session_id, owner)`` mapped to
+    ``EvalTrialArtifact`` (``text`` = the decoded bytes for kinds chart/diagram/markdown/text up to 200000
+    characters, D-199; ``url`` None — OPS-012 sets it when it copies the bytes) plus ``{name: data}``;
+    ``citations``/``turns``/``chunk`` → the methods BE-026 adds to ``AgentUnderEval`` (``sandbox.evaluable``)."""
+    def __init__(self, sandbox: SandboxAgent, recorder: GateRecorder, *, owner: str) -> None: ...
 
-class TrialExecutor:
-    """One trial end to end — ``TrialRunner`` then ``grade_all`` — returning what OPS-007 writes."""
+class EvalTrialWork(TrialWork):
+    """08's ``TrialWork`` port (OPS-007): ``TrialRunner`` then ``grade_all``, assembled into a ``TrialOutcome``."""
 
     def __init__(self, registry: GraderRegistry, *, settings: GradeSettings, judges: JudgeFactory,
-                 prompts: PromptRegistry, config: EvalsConfig) -> None: ...
+                 prompts: PromptRegistry, config: EvalsConfig, judge_specs: JudgeSpecSource,
+                 fixtures: FixtureReader | None) -> None: ...
 
-    async def execute(self, plan: TrialPlan, agent: TrialAgent, *, judge_specs: Mapping[str, EvalJudgeSpec],
-                      world: Mapping[str, JsonObject]) -> TrialRecord:
-        """1. ``trial_id = trial_id_of(run_id, case_id, trial_index)``; ``session_id =
-           f"eval-{run_id[:8]}-{case_id[:8]}-{trial_index}"`` (D-034).
-        2. ``output = await TrialRunner(agent, timeout_s=config.trial_timeout_s, token_prices=…,
-           bundle_max_chars=…).run(TrialRequest(case, session_id, run.owner, spec.agent_id, spec.agent_version))``.
+    async def run(self, agent: SandboxAgent, ctx: TrialContext) -> TrialOutcome:
+        """1. ``spec = RunSpec.model_validate(ctx.run.spec)``; ``case = EvalCaseSnapshot.model_validate(ctx.case)``;
+           ``trial_id = trial_id_of(run_id, case_id, trial_index)``; ``session_id = ctx.session_id`` (D-034).
+        2. ``output = await TrialRunner(SandboxTrialAgent(agent, ctx.recorder, owner=run.owner),
+           timeout_s=config.trial_timeout_s, token_prices=…, bundle_max_chars=…).run(TrialRequest(case,
+           session_id, run.owner, spec.agent_id, spec.agent_version))``.
         3. Span ids: ``steps[i].span_id = f"{trial_id}:{i}"``, ``seq = i``; each ``ToolCall`` gets the span of its
            step; ``parent_span_id`` resolved through ``call_id``.
-        4. ``verdict = await grade_all(registry, spec.graders, case=case, output=output, base=GradeContext(…))``.
-        5. ``output.cost.usd += Σ score.usd`` is **not** done: judge spend stays on the scores; OPS-009 adds both.
-        6. Return ``TrialRecord(trial_id, run_id, case_id, trial_index, shard, session_id, output, verdict)``."""
+        4. ``verdict = await grade_all(registry, spec.graders, case=case, output=output, base=GradeContext(
+           settings, judges, prompts, judge_specs=await judge_specs.frozen(spec.judge_refs), world=(await
+           fixtures.for_run(spec.dataset_id)).world if fixtures else {}, agent=…))``.
+        5. ``outcome_of(TrialRecord(...), case, spec)``."""
 
-def trial_rows(record: TrialRecord) -> tuple[EvalTrialRow, list[EvalScoreRow]]:
-    """The rows OPS-007 writes: ``outcome`` (``record.outcome``), ``passed`` (None when errored), ``score``,
-    ``response``, ``trace`` = ``{"tool_calls": [EvalToolCallInfo dumps, args strings cut to 2000],
-    "intents": […], "flags": […], "pauses": paused_on, "products": [EvalProductInfo dumps, text cut to 200000],
-    "artifacts": […], "citations": […]}``, ``cost`` = ``TrialCost`` dump, ``usd``, ``seconds``, ``tokens``, models,
-    ``agent_error_kind``, ``error``, ``started_at``/``ended_at``; one score row per score with ``score_id =
-    score_id_of(trial_id, name)``, ``kind``, ``layer``, ``judge_ref``, ``error_kind``/``error``."""
+    async def errored(self, ctx: TrialContext, *, kind: str, message: str, started_at: datetime) -> TrialOutcome:
+        """OPS-007: a trial the pipeline itself ended (``timeout``): ``TrialOutput(agent_error_kind=kind,
+        error=message[:2000], started_at=started_at, ended_at=utc_now())``, ``Verdict(passed=False, score=None,
+        scores=[])``, then ``outcome_of``."""
+
+def outcome_of(record: TrialRecord, case: EvalCaseSnapshot, spec: RunSpec, *,
+               artifacts: Sequence[ArtifactBytes] = ()) -> TrialOutcome:
+    """08's ``TrialOutcome``:
+    - ``trial``: ``EvalTrialRow`` with ``outcome = record.outcome``, ``passed`` (None when errored), ``score``,
+      ``response``, ``trace = {"tool_calls": [EvalToolCallInfo dumps, string args cut to 2000], "intents": […],
+      "flags": […], "pauses": paused_on, "products": [EvalProductInfo dumps, text cut to 200000], "artifacts": […],
+      "citations": […]}``, ``cost`` = ``TrialCost`` dump, ``usd`` and ``tokens`` **including judge spend** (Σ
+      ``score.usd``/``score.tokens``, 08 OPS-007), ``seconds``, ``model``, ``actual_model``, ``model_substituted``,
+      ``agent_error_kind``, ``error``, ``session_id``, ``shard``, ``started_at``/``ended_at``; ``bundle_ref`` None;
+    - ``scores``: one ``EvalScoreRow`` per score with ``score_id = score_id_of(trial_id, name)``;
+    - ``case = EvalBundleCase``, ``agent = EvalBundleAgent``, ``steps``, ``model_calls`` (one per ``by_model`` entry
+      with ``span_id = f"{trial_id}:model:{i}"``, ``prompt_ref = ""``), ``output = EvalBundleOutput``, ``intents``,
+      ``errors`` (the agent error, then one ``"grader:<kind>"`` per errored score), ``turns``, ``artifacts``;
+    - ``grader_failures = [(s.grader_id, s.error_kind) for s in scores if s.error_kind]``."""
+
+class JudgeSpecSource(Protocol):
+    async def frozen(self, judge_refs: Sequence[str]) -> dict[str, EvalJudgeSpec]: ...   # BE-038 JudgeService
 ```
 
 **Tests:**
@@ -2617,9 +2663,12 @@ def trial_rows(record: TrialRecord) -> tuple[EvalTrialRow, list[EvalScoreRow]]:
 | `…::test_bundle_round_trip` | a gzipped `EvalTraceBundle` in `FakeBlobs` is returned equal; `turns` returns its turns |
 | `…::test_sse_settled_run_sends_two_frames` | settled run → `snapshot` then `eval_run_settled`, then stops |
 | `…::test_sse_filters_other_runs` | frames of another run are skipped; stops after the matching settled frame |
-| `test_trial_executor.py::test_session_and_trial_ids` | session `eval-<8>-<8>-2`; trial id per D-031 |
+| `test_run_planning.py::test_plan_of_a_queued_run` | `plan(run)` keys = case ids × trial indexes in position order, not shuffled; `cases`, `trials`, `seed` copied |
+| `test_trial_work.py::test_trial_id_and_session` | `trial.trial_id` per D-031; `trial.session_id == ctx.session_id` |
 | `…::test_span_ids_on_steps_and_calls` | `"<trial>:0"`, `"<trial>:1"`; child call `parent_span_id` points at its parent |
-| `…::test_rows_of_an_errored_trial` | outcome `errored`, `passed is None`, no score rows |
+| `…::test_judge_spend_in_trial_usd` | a judge score with `usd=0.01` → `trial.usd == agent usd + 0.01` |
+| `…::test_intents_and_flags_from_recorder` | a `GateRecorder` stub with one intent and flag `sandbox_blocked` → both in `trace` and `output.intents` |
+| `…::test_errored_outcome` | `errored(kind="timeout")` → outcome `errored`, `passed is None`, no score rows |
 
 **Acceptance:** `.venv/bin/python -m pytest tests/evals/services -q`, `make check`.
 
@@ -2671,7 +2720,7 @@ def compare_runs(a: RunData, b: RunData, *, metric: str = "pass_rate", margin: f
 ```python
 # evals/services/run_stats.py
 class RunStats:
-    """What finalize (OPS-008) calls."""
+    """08's ``RunStats`` port (OPS-008)."""
     def __init__(self, deps: EvalsDeps) -> None: ...
     async def load(self, run_id: str) -> RunData: ...
     async def summarize(self, run_id: str) -> RunSettlement:
@@ -2681,6 +2730,12 @@ class RunStats:
         trials); ``banner``; ``verdict = summary.compare.primary.outcome`` or None. The summary is dumped
         ``mode="json"`` snake_case. The stored summary's ``plain`` sentences are in English; the API re-renders the
         compare's ``plain`` lines in the caller's language on read (``mappers.run_info``)."""
+    async def on_settled(self, run: EvalRunRow, settlement: RunSettlement) -> None:
+        """What follows a settled run (OPS-008 calls it after settling): ``purpose == "monitor"`` →
+        ``MonitorService.on_run_settled(run)`` (BE-051); ``proposal_id`` set → ``WandService.on_run_settled(run)``
+        (BE-045, BE-060); else nothing. Each hook registered on ``RunStats`` by its task (``add_settled_hook``); before
+        those tasks the method does nothing."""
+    def add_settled_hook(self, hook: Callable[[EvalRunRow, RunSettlement], Awaitable[None]]) -> None: ...
 
 class CompareService:
     async def compare(self, a: str, b: str, ident: RequestIdentity, *, metric: str, margin: float | None) -> EvalCompareResponse:
@@ -2946,31 +3001,65 @@ owns.
 | File | Change |
 |---|---|
 | `agent_bootstrap/factory/evals.py` | NEW (≈ 250): `build_evals`, `EVALS`, `EVAL_REVIEW` |
-| `agent_bootstrap/factory/evals_adapters.py` | NEW (≈ 300): `UserAgentVersions`, `AppEventsNotifier`, `AppEventsFeed`, `SessionsFeedback`, `CachedJudgeFactory`, `ArtifactBlobs` |
+| `agent_bootstrap/factory/evals_adapters.py` | NEW (≈ 300): `UserAgentVersions`, `AppEventsFeed`, `SessionsFeedback`, `CachedJudgeFactory`, `ArtifactBlobs`, `DigestEvidence` |
+| `evals/services/notifier.py`, `evals/services/job_publisher.py` | NEW: `ProgressNotifier`, `OutboxEvalJobs` |
+| `agent_bootstrap/app/evaluation.py` | `AgentUnderEval` + `citations`, `turns`, `chunk` |
 | `agent_bootstrap/factory/leaf_list.py` | import `EVALS`, `EVAL_REVIEW`; `LATE_LEAVES = (SCHEDULES, PROJECT_EXAMPLES, CREATIONS, EVALS, EVAL_REVIEW)` |
 | `agent_bootstrap/api/services/__init__.py` | `Services` gains `evals: EvalsService \| None = None` (import from `adk_agentic_toolkit.evals`) |
 | `agent_bootstrap/api/models/catalog.py` | `Features` gains `evals: bool = False` and `eval_review: bool = False` (serialised `evals`, `evalReview`, D-008) — filled by `leaf_flags` from the two registrations' flags |
 | `common/events.py` | `EVAL_PROGRESS = "eval_progress"`, `EVAL_RUN_SETTLED = "eval_run_settled"`, `EVAL_ALERT = "eval_alert"`, `EVALS_CHANGED = "evals_changed"` (D-028), each with a `#:` comment, added to the module's `__all__` |
-| `evals/__init__.py` | exports `EvalsService`, `EvalsDeps`, `TABLES`, `TrialExecutor`, `RunStats`, `GraderRegistry`, `default_registry` |
+| `evals/__init__.py` | exports `EvalsService`, `EvalsDeps`, `TABLES`, `EvalTrialWork`, `RunPlanner`, `RunStats`, `GraderRegistry`, `default_registry` |
 | `evals/api/__init__.py` | `build_evals_routers(evals: EvalsService \| None) -> APIRouter \| None` (BE-027) |
 
 ```python
 # agent_bootstrap/factory/evals.py
 def build_evals(config: AgentConfig, components: Components, agents: UserAgentsService | None) -> EvalsService | None:
-    """None when ``agents`` is None. Builds:
-    - stores: ``DatabaseDatasetStore(config.dsn)``, ``DatabaseCaseStore``, ``DatabaseRunStore``, ``DatabaseTrialStore``,
-      ``DatabaseJudgeStore`` (P2/P3 tasks add ``DatabaseWandStore``, ``DatabaseOpsStore``);
-    - ``AgentVersions = UserAgentVersions(components.stores.user_agent_store, agents)``;
-    - ``registry = default_registry()``;
-    - ``pipeline``, ``retention``, ``jobs``: the OPS-006/008, OPS-015, OPS-004 implementations when present on
-      ``components`` (``components.evals_pipeline`` etc. are added by 08); until those exist, the module-level
-      ``_NotWired`` stub whose every method raises ``ConfigurationError("evals: the run pipeline is not wired
-      (08 OPS-006)")``;
-    - ``notifier = AppEventsNotifier(components.stores.app_events)``; ``blobs = ArtifactBlobs(the artifacts storage
-      backend of components.artifacts)``; ``owns_agent = lambda agent_id, user_id: …agents.owned…`` returning False on
-      ``NotFoundError``;
-    - ``agents.on_deleted(service.agent_deleted)`` (D-093)."""
+    """1. ``if config.evals.sandbox: return None`` (08 OPS-004 step 6: a sandbox instance builds no evals service).
+    2. None when ``agents`` is None.
+    3. Stores: ``DatabaseDatasetStore(config.dsn)``, ``DatabaseCaseStore``, ``DatabaseRunStore``,
+       ``DatabaseTrialStore``, ``DatabaseJudgeStore`` (P2/P3 tasks add ``DatabaseWandStore``, ``DatabaseOpsStore``).
+    4. ``AgentVersions = UserAgentVersions(components.stores.user_agent_store, agents)``; ``registry =
+       default_registry()``; ``blobs = ArtifactBlobs(<the artifacts storage backend>)``; ``owns_agent`` = a coroutine
+       over ``agents.owned`` returning False on ``NotFoundError``.
+    5. ``sink = AppEventProgress(components.stores.app_events)`` (08 OPS-010, ``factory/eval_progress.py``);
+       ``notifier = ProgressNotifier(sink)``.
+    6. The pipeline: ``RunPipeline`` (08 ``evals/services/pipeline/pipeline.py``) built with exactly the constructor
+       arguments OPS-006, OPS-007 and OPS-008 list, where 05 supplies ``planner = RunPlanner(...)`` (BE-022),
+       ``cases = VersionService`` (``CaseSource``), ``work = EvalTrialWork(...)`` (BE-022), ``stats = RunStats(...)``
+       (BE-023), and the ``SandboxFactory`` wiring of SBX-003 item 5; ``retention = RetentionService(...)`` (OPS-015,
+       P2; before it a ``_NoRetention`` whose ``delete_runs`` deletes nothing and returns 0).
+    7. ``jobs = OutboxEvalJobs(components.outbox)`` (below).
+    8. ``service = EvalsService(EvalsDeps(...))``; ``service.pipeline = pipeline``; ``agents.on_deleted(
+       service.agent_deleted)`` (D-093); return it."""
 
+class OutboxEvalJobs(EvalJobs):          # in evals/services/job_publisher.py (≈ 80), not in agent_bootstrap
+    """BE-011 ``EvalJobs`` over 08's ``OutboxPort``: ``KIND_EVENT: Mapping[EvalJobKind, str]`` maps ``"insights"`` →
+    ``INSIGHTS``, ``"align"`` → ``ALIGN``, ``"pairwise"`` → ``PAIRWISE``, ``"synth"`` → ``SYNTH``, ``"augment"`` →
+    ``AUGMENT``, ``"capture"`` → ``CAPTURE``, ``"wand_diagnose"`` → ``WAND_DIAGNOSE``, ``"wand_explain"`` →
+    ``WAND_EXPLAIN``, ``"wand_propose"`` → ``WAND_PROPOSE``, ``"wand_gaps"`` → ``WAND_GAPS``, ``"wand_align"`` →
+    ``WAND_ALIGN``, ``"wand_structural"`` → ``WAND_STRUCTURAL``, ``"wand_confirm"`` → ``WAND_CONFIRM`` (constants of
+    ``evals/models/jobs.py``); publishes per OPS-004's table."""
+    def __init__(self, outbox: OutboxPort) -> None: ...
+```
+
+`EvalsService.job_handlers(self) -> dict[str, Callable[[TypedOutboxEvent[EvalJobPayload], HandlerContext],
+Awaitable[None]]]` (in `evals_service.py`): one entry per built job, each a small closure that unpacks
+`event.payload` and calls the service's `run`/`fire` method (`INSIGHTS` → `insights.run(payload.ref_id)` (BE-050);
+`ALIGN` → `align.run(ref_id, params["version"], params["run_ids"], owner)` (BE-039); `PAIRWISE` →
+`pairwise.run(EvalPairwiseBody.model_validate(params), owner)` (BE-040); `AUGMENT`, `SYNTH` (BE-053, BE-054);
+`CAPTURE` → 08 SBX-008's `CaptureService.handle` (passed into `EvalsService` by `build_evals` from P2);
+`MONITOR` → `monitors.handle(…)` (BE-051); `WAND_*` → `wand.run_*` (BE-045, BE-058…BE-060)). In P1 it returns `{}`.
+Each task that builds a handler adds its entry in the same change (D-010).
+
+`agent_bootstrap/app/evaluation.py`: `AgentUnderEval` gains three methods used by `SandboxTrialAgent` (file stays
+≤ 400 lines): `async def citations(self, session_id) -> list[JsonObject]` (the session's citation records from the
+agent's citation store, `Citation.model_dump(mode="json")` in marker order; [] without one), `async def
+turns(self, session_id) -> list[JsonObject]` (the session's turns as `SessionTurn` JSON, the shape of `GET
+/v1/sessions/{id}/turns`, read from the agent's own stores), `async def chunk(self, chunk_id) -> RAGChunk | None` (the
+RAG store's chunk by id). Verify each store accessor by `grep` before writing (the sandbox's stores are the
+in-memory ones of `sandbox.yaml`).
+
+```python
 EVALS = registration(
     "evals", EvalsService,
     enabled=lambda scope: scope.config.evals.enabled and scope.config.user_agents.enabled,
@@ -2997,9 +3086,13 @@ class UserAgentVersions(AgentVersions):
     snapshot key except ``instructions`` whose value differs (``added``/``removed`` for list items as separate
     changes, else ``changed``), and both instruction texts."""
 
-class AppEventsNotifier(EvalNotifier):
-    """``await bus.publish(owner, AppEvent(event_type=EVALS_CHANGED|EVAL_ALERT, data=event.model_dump(mode="json",
-    by_alias=True)))`` — the same call the other modules make on ``components.stores.app_events``."""
+class ProgressNotifier(EvalNotifier):
+    """Over 08's ``ProgressSink``: ``await sink.publish(owner, EVALS_CHANGED | EVAL_ALERT,
+    event.model_dump(mode="json", by_alias=True))`` (lives in ``evals/services/notifier.py``: it imports no
+    ``app_events``, 08 §4 grep check)."""
+
+class DigestEvidence(WandEvidence):
+    """Over OPS-013's digest and redaction functions and OPS-012's ``BundleReader`` (P2)."""
 
 class AppEventsFeed(AppEventFeed):
     """``open_stream(user_id).frames(is_disconnected)`` — the callable the ``/v1/events`` router already gets."""
@@ -3024,6 +3117,8 @@ class ArtifactBlobs(EvalBlobs):
 | `test_disabled_by_default` | an agent built from the test config has `services.evals is None` and no `/v1/evals` path in `app.openapi()` (D-007) |
 | `test_enabled_needs_user_agents` | `evals.enabled=true`, `user_agents.enabled=false` → not built |
 | `test_enabled_builds_and_mounts` | both on → `services.evals` is an `EvalsService`; the P1 operation ids are in `app.openapi()` |
+| `test_sandbox_config_builds_nothing` | `evals.sandbox=true` → `build_evals(...) is None` |
+| `test_job_handlers_empty_in_p1` | `services.evals.job_handlers() == {}` |
 | `test_features_flags` | `GET /v1/catalog` features have `evals` and `evalReview` true; `review_enabled=false` → `evalReview` false |
 | `test_agent_delete_cascades` | deleting an agent with a dataset removes the dataset (hook wired) |
 | `test_resolve_template_drift` | a v1 snapshot with `template_version="1.0"` and a template now `"1.1"` → `template_drift` True |
@@ -3214,13 +3309,11 @@ class FixtureService(FixtureReader):
         needs ``application/json`` or ``text/markdown`` (else the same 415); stored at
         ``evals/fixtures/{dataset_id}/{fixture_id}/{filename}`` with ``blobs.put``; ``pages`` from
         ``fixture_pages.page_sizes``. JSON kinds: ``json.loads`` to an object (else 415), size >
-        ``json_fixture_max_bytes`` → 413; stored inline in ``content``. ``name`` defaults to the filename; an
-        existing name → 409 ``evals.dataset_full``? **No** — an existing name replaces nothing: 422
-        ``evals.import_mapping_invalid`` is not about fixtures either; the rule is: a duplicate name is refused with
-        409 ``evals.capture_done``? **No.** See rule below."""
+        ``json_fixture_max_bytes`` → 413; stored inline in ``content``. ``name`` defaults to the filename; a name
+        already used in the dataset follows the duplicate-name rule below."""
 ```
 
-Duplicate fixture names (replace the last sentences of the docstring above with this rule): the unique constraint
+Duplicate fixture names: the unique constraint
 `uq_eval_fixtures_name` is enforced by **replacing** the old fixture of that name — the old row and blob are deleted
 and the new one is written, with a new `fixture_id`; cases referencing the old id by `fixture_ids` are rewritten to
 the new id in the same call. This keeps uploads idempotent for the wizard and needs no new error key.
@@ -3235,6 +3328,10 @@ the new id in the same call. This keeps uploads idempotent for the wizard and ne
     async def for_run(self, dataset_id: str, fixture_ids: Collection[str] | None = None) -> RunFixtures:
         """No ownership check (called by OPS-006 for its own runs); every fixture of the dataset, or only the listed
         ids."""
+    async def add_json(self, dataset_id: str, *, kind: EvalFixtureKind, name: str, content: JsonObject,
+                       captured: bool, created_by: str) -> EvalFixtureInfo:
+        """08's ``FixtureWriter`` port (SBX-008): no ownership check; a JSON-kind fixture with the duplicate-name
+        rule below; ``media_type = "application/json"``; ``size_bytes = len(canonical_json(content).encode())``."""
     async def document_pages(self, dataset_id: str) -> dict[str, DocumentPages]:
         """For the importer: ``fixture_pages.words_of`` per PDF document fixture."""
 ```
@@ -3473,3 +3570,1241 @@ rubric plus one with `house_style`.
 **Acceptance:** `.venv/bin/python -m pytest tests/evals/services/graders/test_contracts.py -q`, `make check`.
 
 ---
+
+### BE-038 — Judges with versions and human ratings, routes 29–33 and 48 (C P2-06, P2-07; D-108, D-116, D-118)
+
+**Goal:** the owner's custom graders (judges) with immutable versions, and thumbs on trials.
+
+**Depends on:** BE-017, BE-020, BE-022.
+
+**Files:** `evals/services/judge_service.py` (≈ 260: `JudgeService`), `evals/services/rating_service.py` (≈ 120);
+routes in `evals/api/run_routes.py`; tests `tests/evals/services/test_judge_service.py`, `test_rating_service.py`.
+
+```python
+class JudgeService:
+    async def list(self, ident: RequestIdentity) -> EvalJudgesResponse: ...                       # route 29
+    async def create(self, body: EvalJudgeBody, ident: RequestIdentity) -> EvalJudgeInfo:
+        """Route 30 (201): ``check_template(spec.template)`` (``TemplateVariableError`` → 422
+        ``evals.judge_template_invalid`` with ``name``); judge row (``current_version = 1``) + version 1 with
+        ``fingerprint = judge_fingerprint(spec)``, ``calibration = "uncalibrated"``, ``kappa = None``."""
+    async def get(self, judge_id: str, ident: RequestIdentity) -> EvalJudgeInfo: ...              # 404 evals.judge_not_found
+    async def update(self, judge_id: str, patch: EvalJudgePatch, ident: RequestIdentity) -> EvalJudgeInfo:
+        """Route 32 (D-108): ``name`` renames; ``spec`` (checked) whose fingerprint differs from the current
+        version's → version ``current + 1``; an identical spec makes no version."""
+    async def delete(self, judge_id: str, ident: RequestIdentity) -> None:
+        """Route 33: deletes the judge and its versions; score rows keep their ``judge_ref`` text."""
+    async def resolve(self, judge_ref: str, owner: str) -> EvalJudgeSpec:
+        """``"id@v"`` → that version's spec; another owner's or missing → 404 ``evals.judge_not_found``. Used by
+        ``RunPlanner`` step 4 and ``DatasetService``."""
+```
+
+```python
+class RatingService:
+    async def rate(self, run_id: str, trial_id: str, body: EvalHumanRatingBody, ident: RequestIdentity) -> EvalScoreInfo:
+        """Route 48 (201, D-116): owned run, sealed → 403 ``evals.holdout_sealed``, trial in run (404
+        ``evals.trial_not_found``); one ``eval_scores`` row ``kind="human"``, ``grader_id="human"``, ``name="human"``,
+        ``layer="L3"``, ``value = 1.0 if up else 0.0``, ``passed = rating == "up"``, ``label = rating``,
+        ``rated_by = ident.user_id``, ``comment``, ``judge_ref = body.judge_ref``; ``score_id =
+        score_id_of(trial_id, f"human:{ident.user_id}")`` so a second rating by the same person replaces the first.
+        ``to_assertion = True`` is stored in ``details = {"to_assertion": true}`` (the proposed check is P3,
+        BE-059's gaps assist reads it)."""
+```
+
+Routes: 29 `evals.judges.list(ident)`, 30 `evals.judges.create(body, ident)` (201), 31 `evals.judges.get`, 32
+`evals.judges.update`, 33 `evals.judges.delete` (204), 48 `evals.ratings.rate(run_id, trial_id, body, ident)` (201).
+`judge` and the L3 graders already accept `judge_ref` (BE-017); the catalog `params_schema` is unchanged.
+
+**Tests:** `test_create_refuses_unknown_variable`, `test_spec_change_makes_a_version`, `test_name_change_keeps_the_version`,
+`test_other_owner_404`, `test_resolve_ref`, `test_rating_replaces_own_rating`, `test_rating_on_sealed_run_403`,
+`test_rating_score_fields`.
+**Acceptance:** `.venv/bin/python -m pytest tests/evals/services/test_judge_service.py tests/evals/services/test_rating_service.py -q`, `make check`.
+
+---
+
+### BE-039 — Judge alignment (κ), route 34 and the `evals.align` handler body (C P2-08; D-054, D-109; 02 §5, §10.1 step 9)
+
+**Depends on:** BE-008, BE-038.
+
+**Files:** `evals/services/align.py` (≈ 220: `AlignService`); route 34; tests `tests/evals/services/test_align.py`.
+
+```python
+MIN_LABELS: Final = 10          # D-109
+
+def paired_labels(judge_scores: Sequence[EvalScoreRow], human_scores: Sequence[EvalScoreRow],
+                  judge_ref: str) -> list[tuple[EvalScoreRow, EvalScoreRow]]:
+    """Per trial: the judge score with that ``judge_ref`` and non-null ``passed``, and the latest human score whose
+    ``judge_ref`` is None or equals it; trials missing either side are skipped."""
+
+def alignment_of(pairs: Sequence[tuple[EvalScoreRow, EvalScoreRow]], *, n_heldout: int = 0,
+                 now: datetime) -> EvalJudgeAlignment:
+    """``confusion`` rows human [up, down] × columns judge [pass, fail]; ``kappa = cohen_kappa(confusion)``;
+    ``accuracy`` = diagonal share; ``bias`` = judge pass rate − human up rate; ``band = kappa_band``;
+    ``calibration = calibration_of``; ``disagreements`` = pairs where the two differ, ordered by trial id, at most
+    50 (``rationale`` from the judge score's details, ``comment`` from the human row); ``proposed_template``,
+    ``proposed_kappa`` None; ``would_flip_run_ids`` []."""
+
+class AlignService:
+    async def start(self, judge_id: str, body: EvalAlignBody, ident: RequestIdentity) -> EvalJobAccepted:
+        """Route 34 (202): judge owned (404 ``evals.judge_not_found``); every run owned (404
+        ``evals.run_not_found``); the labels are counted now: fewer than 10 pairs for the current version → 422
+        ``evals.align_too_few_labels`` (``min``, ``count``); then ``jobs.start("align", judge_id, owner=…,
+        params={"run_ids": …, "version": current})``."""
+    async def run(self, judge_id: str, version: int, run_ids: Sequence[str], owner: str) -> None:
+        """The ``evals.align`` handler body (OPS-004 registers it): recompute the pairs, ``alignment_of``,
+        ``judges.set_alignment(judge_id, version, kappa=…, calibration=…, alignment=dump)``, then
+        ``notifier.changed(owner, EvalChangedEvent(kind="judge", id=judge_id, at=now))``."""
+```
+
+**Tests:** `test_too_few_labels_422` (9 pairs → `min=10, count=9`), `test_kappa_and_confusion` (a 20-pair fixture whose
+κ equals `cohen_kappa` of its table), `test_calibration_bands_from_kappa` (0.65 → calibrated, 0.45 → use_with_care),
+`test_latest_human_rating_wins`, `test_run_stores_alignment_and_notifies`.
+**Acceptance:** `.venv/bin/python -m pytest tests/evals/services/test_align.py -q`, `make check`.
+
+---
+
+### BE-040 — Pairwise judgements, route 50 and the `evals.pairwise` handler body (C P2-09; D-062, D-117; 02 §10.1 step 7)
+
+**Depends on:** BE-017, BE-023.
+
+**Files:** `evals/services/graders/pairwise.py` (≈ 160: `prefer`), `evals/services/pairwise_service.py` (≈ 200),
+prompt `evals/prompts/pairwise.md` (variables `{"request", "first", "second", "rubric"}`, returns JSON `{{"label":
+"<first|second|tie>", "reasoning": "…"}}`); tests `test_pairwise.py`.
+
+```python
+async def prefer(ctx: GradeContext, *, request: str, a: str, b: str, rubric: str) -> tuple[EvalPairPick, bool, str]:
+    """Two ``run_label_judge`` calls (``"pairwise"``; first (a, b) then (b, a)), labels mapped back to ``a|b|tie``;
+    returns ``(winner, position_bias, reasoning_of_first)`` per 02 §10.1 step 7."""
+
+class PairwiseService:
+    async def start(self, body: EvalPairwiseBody, ident: RequestIdentity) -> EvalJobAccepted:
+        """Route 50 (202): both runs owned and settled (404 ``evals.run_not_found`` / 409 ``evals.run_not_settled``),
+        same dataset (422 ``evals.compare_dataset_mismatch``), different (422 ``evals.compare_same_run``),
+        ``judge_ref`` owned when set; ``jobs.start("pairwise", body.b, owner=…, params=body dump)``."""
+    async def run(self, body: EvalPairwiseBody, owner: str) -> None:
+        """For each paired case (``case_ids`` or every common case, trial index 0 on both sides): ``prefer``; write
+        one score row on B's trial: ``kind="pairwise"``, ``grader_id="pairwise"``, ``name="pairwise"``, ``layer="L3"``,
+        ``value`` 1.0 (b) / 0.0 (a) / 0.5 (tie), ``label`` = winner, ``details = {"other_trial_id", "winner",
+        "position_bias"}``, ``score_id = score_id_of(trial_id, f"pairwise:{other_trial_id}")``; then
+        ``notifier.changed(owner, kind="dataset", id=dataset_id)``."""
+    async def summary(self, a: str, b: str) -> EvalPairwiseSummary | None:
+        """Read back for ``compare`` (BE-023): counts of the pairwise rows on B whose ``other_trial_id`` is a trial of
+        A; None when there are none."""
+```
+
+**Tests:** the 02 §10.1 step 7 example (`test_win_rate_example`: 10 pairs → wins_b 5, wins_a 2, ties 3, position_bias 2,
+0.65), `test_disagreeing_orders_are_a_tie_with_bias`, `test_rows_written_on_b`, `test_compare_includes_pairwise_summary`.
+**Acceptance:** `.venv/bin/python -m pytest tests/evals/services/test_pairwise.py -q`, `make check`.
+
+---
+
+### BE-041 — Cases from feedback and sessions, routes 17–18; `feedback_cli` refactor (C P2-10; D-072, D-092)
+
+**Depends on:** BE-021, BE-026 (the `SessionsFeedback` adapter).
+
+**Files:** `evals/services/from_feedback.py` (≈ 220), `agent_bootstrap/cli/feedback_cli.py` (`_case` deleted; calls
+`feedback_case`), routes 17–18; tests `tests/evals/services/test_from_feedback.py`, and the existing
+`tests/agent_bootstrap/cli/test_cli_commands.py` must stay green.
+
+```python
+def feedback_case(fb: RatedAnswer, messages: Sequence[ChatLine], steps: Sequence[StepLine], *,
+                  plain: Callable[[str], str]) -> JsonObject:
+    """Exactly ``feedback_cli._case`` (same keys, same order, same values); ``plain`` is ``tools.plain_line``
+    passed by the CLI (``evals`` does not import ``tools``). ``StepLine.payload`` is already dumped."""
+
+def case_body_of(prompt: str, history: Sequence[str], *, tags: Sequence[str], source_ref: str) -> EvalCaseBody:
+    """``input.utterance = prompt``; ``history`` = earlier user messages of the session (at most 10, oldest first);
+    no expectation; ``status = "candidate"`` (D-072)."""
+
+class FeedbackCases:
+    async def from_feedback(self, dataset_id: str, body: EvalFromFeedbackBody, ident: RequestIdentity) -> EvalImportResult:
+        """Route 17 (201): owned dataset with ``agent_id`` (None → 422 ``evals.dataset_agent_mismatch``);
+        ``feedback.rated(agent_task_name(agent_id), rating=body.rating, since=body.since, limit=body.limit)``
+        (``agent_task_name`` imported from ``adk_agentic_toolkit.user_agents``, D-092); each rated answer whose
+        session belongs to the caller → one candidate case, tags ``["feedback", body.rating]``, source
+        ``feedback``, ``source_ref = feedback_id``, cluster ``""``; answers already imported (same ``source_ref`` in
+        the dataset) are skipped; ``versions.create(note="from feedback")``."""
+    async def from_sessions(self, dataset_id: str, body: EvalFromSessionsBody, ident: RequestIdentity) -> EvalImportResult:
+        """Route 18 (201): each session must be the caller's (``session_owner``); a foreign or missing session is not
+        an error: it becomes a problem row (``code = "evals.case_not_found"``, ``message`` = that key's sentence with
+        ``case_id = session_id``) and is skipped. The picked message (``message_id`` or the last assistant message):
+        its preceding user message is the utterance; tags ``["session"]``, source ``session``, ``source_ref =
+        f"{session_id}#{message_id}"``."""
+```
+
+`agent_bootstrap/cli/feedback_cli.py::cmd_feedback_export` replaces `_case(fb, …)` by `feedback_case(fb, …,
+plain=plain_line)` after dumping each step payload as today.
+
+**Tests:** `test_feedback_case_equals_old_output` (the old `_case` copied into the test as a reference produces the same
+dict for a fixture), `test_from_feedback_filters_by_agent_task`, `test_already_imported_skipped`,
+`test_from_sessions_foreign_session_is_a_problem`, `test_cases_are_candidates_with_train_role`.
+**Acceptance:** `.venv/bin/python -m pytest tests/evals/services/test_from_feedback.py tests/agent_bootstrap/cli -q`, `make check`.
+
+---
+
+### BE-042 — Version tags, version cases, bulk changes, quick resample, routes 7, 8, 11, 14 (C P2-11; D-076, D-077, D-080)
+
+**Depends on:** BE-021. **Files:** `evals/services/version_service.py` (+ `tag`, `version_cases_page`),
+`evals/services/case_service.py` (+ `bulk`), `evals/services/dataset_service.py` (+ `resample_quick`); routes; tests in
+the existing test files.
+
+```python
+    async def tag(self, dataset_id: str, version: int, body: EvalVersionTagBody, ident: RequestIdentity) -> EvalDatasetVersionInfo:
+        """Route 7: 404 ``evals.version_not_found``; ``datasets.tag_version`` (D-080)."""
+    async def version_cases_page(self, dataset_id: str, version: int, ident: RequestIdentity, page: PageRequest, *,
+                                 role: str | None, quick: bool | None, tag: str | None) -> Page[EvalCaseInfo]:
+        """Route 8: the version's snapshots as ``EvalCaseInfo`` (fields absent from a snapshot — ``source_ref``,
+        ``generator_model``, ``cluster_id``, ``created_at``, ``updated_at`` — come from the live case row when it
+        still exists, else ``""`` / the version's ``created_at``)."""
+    async def bulk(self, dataset_id: str, body: EvalCasesBulkBody, ident: RequestIdentity) -> EvalBulkResult:
+        """Route 11 (03 §3.1 rule 11): per id apply ``status``/``quick``/tags with the ``update`` rules; an id not in
+        the dataset → ``refused[id] = "evals.case_not_found"``; a rule failure → ``refused[id] = <its key>``; the
+        others are applied; ``updated`` = applied count."""
+    async def resample_quick(self, dataset_id: str, body: EvalQuickBody, ident: RequestIdentity) -> EvalDatasetInfo:
+        """Route 14 (D-077): set ``quick_size``/``quick_seed``; ``refresh_quick(keep_existing=False)``."""
+```
+
+**Tests:** `test_tag_route_moves_tag`, `test_version_cases_filters`, `test_bulk_partial_refusals`, `test_bulk_accept_records_reviewer`,
+`test_resample_quick_from_scratch` (a new seed changes the set; same seed reproduces it).
+**Acceptance:** `.venv/bin/python -m pytest tests/evals/services -q`, `make check`.
+
+---
+
+### BE-043 — Run log, JSONL export, trial artifacts, routes 40, 41, 47 (E-8 route; D-190, D-197, D-199)
+
+**Depends on:** BE-022. **Files:** `evals/services/run_reads.py` (+ three methods); routes; tests in `test_run_reads.py`.
+
+```python
+    async def log(self, run_id: str, ident: RequestIdentity) -> EvalRunLogResponse:
+        """Route 40: owned run; ``runs.events(run_id)`` as ``EvalRunEventInfo`` with ``message =
+        message("evals.log." + code, **params)`` in the caller's locale."""
+    async def export(self, run_id: str, ident: RequestIdentity) -> StreamingResponse:
+        """Route 41: owned, settled (409 ``evals.run_not_settled``), sealed → 403; ``StreamingResponse(
+        (line.encode("utf-8") async for line in deps.exporter.lines(run_id)), media_type="application/x-ndjson",
+        headers={"Content-Disposition": f'attachment; filename="run-{run_id[:8]}.jsonl"'})`` — ``deps.exporter`` is
+        08's ``BundleExport`` (OPS-014), built in ``build_evals`` with ``runs=DatabaseRunStore`` as its
+        ``RunExportSource``."""
+    async def artifact(self, run_id: str, trial_id: str, name: str, ident: RequestIdentity) -> Response:
+        """Route 47: owned, sealed, trial; the artifact named ``name`` in ``trace.artifacts`` with a ``url``
+        (404 ``evals.artifact_not_found`` with ``name``); bytes from ``blobs.get(f"evals/runs/{run_id}/{trial_id}/
+        artifacts/{filename}")`` (a missing blob → 410 ``evals.bundle_expired``); ``Response(content, media_type)``."""
+```
+
+`DatabaseRunStore` implements 08's `RunExportSource` (OPS-014): `async def manifest(run_id) -> EvalBundleManifest`
+(`run` = `mappers.run_info(row, with_compare=True)`, `dataset_version_fingerprint` = the pinned version's
+fingerprint, `judge_versions` = `{judge_ref: fingerprint}` of the spec's judge refs, `graders` = the spec's graders,
+`exported_at = utc_now()`) and `async def trial_refs(run_id) -> list[tuple[str, int, str | None]]` ordered by
+`(case_id, trial_index)`. Its test: `test_database_eval_store.py::test_export_source`.
+
+`StreamingResponse`/`Response` come from `fastapi.responses`; because `services/` must not import the web framework
+(`check_layout` WEB rule), these two methods live in **`evals/api/responses.py`** (≈ 60) as functions
+`export_response(reads, run_id, ident)` and `artifact_response(reads, run_id, trial_id, name, ident)` that call the
+service methods `RunReads.export_lines(run_id, ident) -> AsyncIterator[bytes]` (the checks above, then the encoded
+`BundleExport.lines`) and `RunReads.artifact_bytes(run_id,
+trial_id, name, ident) -> tuple[bytes, str]`, which hold the checks above. The same applies to route 22
+(`content_response`, BE-030): place it in `evals/api/responses.py` too, over `FixtureService.content`. Route handlers
+call these functions in one `return`.
+
+**Tests:** `test_log_messages_localised` (FR locale → FR sentence), `test_export_refuses_unsettled`,
+`test_artifact_not_found_404`, `test_artifact_bytes` (route test in `tests/evals/api/test_run_routes.py`).
+**Acceptance:** `.venv/bin/python -m pytest tests/evals -q`, `.venv/bin/python scripts/check_layout.py`, `make check`.
+
+---
+
+### BE-044 — Capture request, route 23 (S-7 request side; D-174)
+
+**Depends on:** BE-030. **Files:** `evals/services/capture_requests.py` (≈ 100: `CaptureRequests`; the job itself is 08's `CaptureService`, SBX-008);
+route 23; tests `test_capture.py`.
+
+```python
+class CaptureRequests:
+    async def start(self, dataset_id: str, body: EvalCaptureBody, ident: RequestIdentity) -> EvalJobAccepted:
+        """Route 23 (202): owned dataset; ``consent`` False → 422 ``evals.capture_requires_consent``; every case id
+        in the dataset (404 ``evals.case_not_found``); the latest version already has a fixture with ``captured =
+        True`` created after that version → 409 ``evals.capture_done``; then ``jobs.start("capture", dataset_id,
+        owner=…, params={"case_ids": …, "dataset_version": latest})``. Before publishing:
+        ``tools = capture_precheck([snapshot dumps of the cases], effects)`` (08 SBX-008's pure function, with
+        ``effects`` = the tool-name → effects map ``build_evals`` builds once from the app agent's tools); non-empty
+        → 422 ``evals.capture_tool_not_read`` (``tools = ", ".join(tools)``), D-174."""
+```
+
+The cassette fixtures are written by SBX-008 through `FixtureService.add_json` (BE-030); `job_handlers()` gains
+`CAPTURE` → SBX-008's `CaptureService.handle`, passed to `EvalsService` by `build_evals`.
+
+**Tests:** `test_consent_required`, `test_capture_once_per_version`, `test_publishes_capture_job`, `test_unknown_case_404`.
+**Acceptance:** `.venv/bin/python -m pytest tests/evals/services/test_capture.py -q`, `make check`.
+
+---
+
+### BE-045 — Wand foundation and the read-only assists: Diagnose, Explain, Try (ablation), Reject; routes 71–77 (Part F; D-200, D-201, D-209, D-215, D-216)
+
+**Goal:** a wand session on a run, a cited diagnosis of its failures, a cited explanation of a regression with
+ablation drafts that can be tried, and rejection.
+
+**Depends on:** BE-018, BE-022, BE-023, OPS-013 (`WandEvidence`; tests use a fake).
+
+**Files:**
+
+| File | Content |
+|---|---|
+| `evals/models/store_ports.py` | + `WandStore` |
+| `evals/infra/stores/database_wand_store.py` | NEW (≈ 260) |
+| `evals/services/wand/__init__.py` | exports `WandService` |
+| `evals/services/wand/context.py` | NEW (≈ 160): `WandContext`, `HoldoutSealed` |
+| `evals/services/wand/session.py` | NEW (≈ 300): `WandService` (sessions, reads, try, reject, budgets, audit log) |
+| `evals/services/wand/diagnose.py` | NEW (≈ 320) |
+| `evals/services/wand/explain.py` | NEW (≈ 320) |
+| `evals/services/wand/mappers.py` | NEW (≈ 150): rows → `EvalWandSessionInfo`, `EvalProposalInfo` |
+| `evals/prompts/wand_facets.md`, `wand_diagnose.md`, `wand_explain.md` | NEW prompts |
+| `evals/api/wand_routes.py` | NEW: rows 71–77 |
+| tests | `tests/evals/services/wand/test_context.py`, `test_diagnose.py`, `test_explain.py`, `test_wand_session.py`, `tests/evals/infra/stores/test_database_wand_store.py` |
+
+```python
+# store_ports.py (added)
+@runtime_checkable
+class WandStore(Protocol):
+    async def add_session(self, row: EvalWandSessionRow) -> EvalWandSessionRow: ...
+    async def session(self, wand_id: str) -> EvalWandSessionRow | None: ...
+    async def sessions_of(self, owner: str, *, agent_id: str | None) -> list[EvalWandSessionRow]: ...   # newest first
+    async def update_session(self, wand_id: str, changes: JsonObject) -> EvalWandSessionRow | None: ...
+    async def add_spend(self, wand_id: str, usd: float) -> float:
+        """Atomic ``spent_usd = spent_usd + :usd RETURNING spent_usd``."""
+    async def add_proposal(self, row: EvalProposalRow) -> EvalProposalRow: ...
+    async def proposal(self, proposal_id: str) -> EvalProposalRow | None: ...
+    async def proposals(self, wand_id: str) -> list[EvalProposalRow]: ...                              # oldest first
+    async def update_proposal(self, proposal_id: str, changes: JsonObject) -> EvalProposalRow | None: ...
+    async def add_look(self, row: EvalHoldoutLookRow, *, budget: int) -> EvalHoldoutLookRow | None:
+        """One transaction locking the dataset row (04 §3.6 note): count looks of ``(dataset_id,
+        holdout_generation)``; ``>= budget`` → None (nothing written); else insert."""
+    async def looks(self, dataset_id: str, *, generation: int | None = None) -> list[EvalHoldoutLookRow]: ...
+    async def update_look(self, look_id: str, changes: JsonObject) -> None: ...
+    async def delete_for_agent(self, agent_id: str) -> None: ...                 # sessions, proposals (D-093)
+    async def delete_looks_for_dataset(self, dataset_id: str) -> None: ...
+```
+
+`EvalsService.agent_deleted` and `DatasetService.delete_owned` gain the two `delete_*` calls.
+
+```python
+# evals/services/wand/context.py
+class HoldoutSealed(Exception):
+    """D-201: a holdout case asked for by wand code."""
+
+class WandContext:
+    """The only door from wand code to cases and trials (D-201): train traces, dev aggregates, holdout verdicts."""
+    def __init__(self, deps: EvalsDeps, *, wand_id: str, dataset_id: str, version: int, log: WandLog) -> None: ...
+    async def cases(self, *, role: EvalCaseRole) -> list[EvalCaseSnapshot]:
+        """``role == "holdout"`` → raise ``HoldoutSealed``; else the pinned version's cases of that role."""
+    async def train_trials(self, run_id: str, *, failed_only: bool) -> list[EvalTrialRow]:
+        """Trials of train cases only."""
+    async def dev_scores(self, run_id: str) -> JsonObject:
+        """``{"pass_rate": float, "metrics": {name: mean}}`` over dev cases only — no case id leaves."""
+    async def digest(self, trial_id: str) -> str:
+        """``evidence.trial_digest`` (OPS-013, redacted, D-196); logs ``{"event": "case_in_prompt", "case_id": …}``
+        through ``log`` (D-201: every case id put into a prompt is logged)."""
+
+class WandLog:
+    """Audit trail of a session (F §4 "logged for every session"): JSON lines appended in memory and flushed to
+    ``blobs.put(f"evals/wand/{wand_id}/log.jsonl", …)`` at the end of each assist (``eval_wand_sessions.log_ref``)."""
+    def add(self, entry: JsonObject) -> None: ...
+    async def flush(self) -> str: ...
+```
+
+```python
+# evals/services/wand/diagnose.py
+class Facet(BaseModel):            # one LLM call per failed train trial (prompt wand_facets.md)
+    failing_step: str              # a span_id
+    error_type: str
+    tool: str
+    component: EvalComponent
+    instruction_violated: bool
+
+class ClusterClaim(BaseModel):     # one LLM call per cluster (prompt wand_diagnose.md)
+    name: str
+    hypothesis: str
+    component: EvalComponent
+    confidence: EvalConfidence
+    evidence: list[EvalEvidence]
+    counter_evidence: str
+    next_assist: EvalAssistType
+
+async def diagnose(ctx: WandContext, run_id: str, *, completer: JudgeCompleter, budget: Budget) -> EvalDiagnosis:
+    """F §2(a), D-215:
+    1. Failed train trials (``failed_only``); none → the caller already refused (03 §3.4 rule 3).
+    2. Facets: one ``complete_structured(prompt, Facet)`` per trial (digest in the prompt), sequential, stopping when
+       ``budget.exceeded``.
+    3. Group trials by ``(component, error_type, tool)``; groups of < 3 trials go to one ``other`` group (B §1n,
+       00 §N insight minimum cluster size).
+    4. Per group: one ``ClusterClaim`` call with up to 5 digests of the group plus up to 3 digests of passing train
+       trials of the same cases (contrast).
+    5. Citation check: every ``EvalEvidence.span_ids`` entry must resolve (``evidence.step(trial_id, span_id)`` not
+       None); evidence entries without a resolving span are removed; a claim left with no evidence is dropped and
+       counted in ``uncited_dropped``.
+    6. ``hypothesis`` is prefixed ``"Likely cause: "`` when it does not start with it.
+    7. ``EvalDiagnosedCluster`` per kept claim: ``cluster_id = uuid4().hex``, ``size``, ``share = size / failed``,
+       ``representative_trial_ids`` = the first 3–5 trial ids of the group."""
+```
+
+`Budget` (in `session.py`): `limit_usd`, `spent_usd`, `exceeded`, `charge(meter_by_model)`; every LLM call of an
+assist runs inside `metered()` and charges `usd_of(...)`; the session's spend is `WandStore.add_spend`.
+
+```python
+# evals/services/wand/explain.py
+class HunkGuess(BaseModel):        # one LLM call (wand_explain.md) per pass→fail cluster
+    config_path: str
+    hunk_index: int
+    explained_case_ids: list[str]
+
+def hunks_of(diff: EvalConfigDiff) -> list[tuple[str, str]]:
+    """``(config_path, unified hunk text)``: one per ``EvalConfigChange``, and one per ``difflib.unified_diff`` hunk
+    of the instructions (n=2 context lines)."""
+
+async def explain(ctx: WandContext, a: str, b: str, *, completer: JudgeCompleter, budget: Budget,
+                  diff: EvalConfigDiff, flipped: Sequence[EvalFlippedCase]) -> EvalExplanation:
+    """F §2(e): pass→fail flips of train/dev cases only (holdout flips are skipped, D-201); group them by
+    ``insight_cluster_id`` (or one group); per group one ``HunkGuess`` call with the hunks and the two digests of
+    each flipped case (A's and B's trial 0); rank hunks by explained flips; keep 1–3; ``unexplained_case_ids`` =
+    flips no kept hunk explains; ``confirmed = False``; ``ablation_proposal_id`` set by ``WandService`` (below)."""
+```
+
+```python
+# evals/services/wand/session.py
+class WandService:
+    async def diagnose(self, body: EvalDiagnoseBody, ident: RequestIdentity) -> EvalJobAccepted:
+        """Route 71 (202): run owned, settled (409 ``evals.run_not_settled``), ≥ 1 failed trial (422
+        ``evals.wand_nothing_to_fix``); new session ``state="diagnose"``, ``budget_usd = body.budget_usd or
+        wand.session_budget_usd``, ``dataset_version`` = the run's, ``holdout_generation`` = the dataset's,
+        ``baseline_run_id = run_id``; ``jobs.start("wand_diagnose", wand_id, owner, {"run_id": …})``; ``ref_id`` =
+        the wand id."""
+    async def explain(self, body: EvalExplainBody, ident: RequestIdentity) -> EvalJobAccepted:
+        """Route 72 (202): both runs owned; ``compare_runs(a, b)`` primary outcome not in ``{regressed,
+        inconclusive}`` → 422 ``evals.wand_not_worse``; session ``state="explain"``, ``baseline_run_id = run_a``;
+        job ``wand_explain``."""
+    async def run_diagnose(self, wand_id: str, run_id: str) -> None:
+        """Handler body (OPS-004): ``diagnose`` with ``Budget(min(session remaining, wand.diagnose_budget_usd))``;
+        store ``diagnosis``; ``state`` stays ``"diagnose"``; when no cluster is kept → ``state="stopped"``,
+        ``stop_reason="no_actionable_cluster"``; flush the log; ``notifier.changed(kind="wand")``. On any exception the
+        session keeps its state, the diagnosis stays None and the exception propagates (OPS-004 retries, then
+        dead-letters the job)."""
+    async def run_explain(self, wand_id: str, a: str, b: str) -> None:
+        """Handler body: ``explain``; for each hypothesis one ablation proposal (``assist_type="explain_regression"``,
+        target ``instruction`` on the agent at ``base_version`` = run B's version, ``after_text`` = B's instructions
+        with that hunk reverted — for a non-instruction path the snapshot field set back to A's value, serialised
+        as canonical JSON in ``before_text``/``after_text``; ``diff`` = unified diff; ``evidence`` from the
+        explained cases' digests' first steps; ``status="draft"``); ``ablation_proposal_id`` set; store
+        ``explanation``; notify."""
+    async def sessions(self, ident: RequestIdentity, *, agent_id: str | None) -> EvalWandSessionsResponse: ...   # route 73
+    async def session(self, wand_id: str, ident: RequestIdentity) -> EvalWandSessionInfo:
+        """Route 74: 404 ``evals.wand_session_not_found``; ``looks_used`` from 03 §4; ``look_budget`` from config."""
+    async def proposal(self, proposal_id: str, ident: RequestIdentity) -> EvalProposalInfo: ...                  # route 75
+    async def try_proposal(self, proposal_id: str, ident: RequestIdentity) -> EvalProposalInfo:
+        """Route 76 (202, D-214): status must be ``draft`` (else 409 ``evals.wand_state_invalid`` with ``status``);
+        in P2 only ``explain_regression`` proposals may be tried (others → the same 409); write the agent draft
+        (``AgentVersionsService.save_draft`` with ``instructions = after_text`` or the snapshot field) →
+        ``draft_ref = f"agent:{agent_id}@0"``; start the quick check: ``runs.start_as(EvalRunBody(dataset_id,
+        agent_id, agent_version=0, scope="quick", trials=1), owner, purpose="wand_quick", proposal_id=…,
+        case_ids=<train + dev case ids>, check_budgets=False)`` with ``budget_usd = wand.candidate_budget_usd``;
+        ``quick_run_id`` set; session ``state="quick_check"``. When the quick run settles, ``on_run_settled`` (below)
+        moves it on."""
+    async def on_run_settled(self, run: EvalRunRow, settlement: RunSettlement) -> None:
+        """Registered with ``RunStats.add_settled_hook`` (BE-023); acts on runs with a ``proposal_id``: a ``wand_quick`` run → proposal
+        ``quick_checked``, ``expected_impact = {metric: "pass_rate", point_estimate/low/high from the comparison
+        with the session's baseline on dev cases, basis: "quick_check"}``, cost fields; for an
+        ``explain_regression`` proposal, the hypothesis is ``confirmed`` when every explained case passes in the
+        quick run (D-215); session ``state="select"``. ``wand_confirm`` runs are handled in BE-060."""
+    async def reject(self, proposal_id: str, body: EvalRejectBody, ident: RequestIdentity) -> EvalProposalInfo:
+        """Route 77: from ``draft``, ``quick_checked`` or ``confirmed`` (03 §2.14 transitions) → ``rejected``,
+        ``rejected_reason = body.reason``, ``decided_by``; else 409 ``evals.wand_state_invalid``; the session's
+        ``state`` becomes ``"rejected"`` when no proposal of it is left in ``draft|quick_checked|confirmed``."""
+```
+
+Routes 71–77 in `evals/api/wand_routes.py` call `evals.wand.<method>` (`EvalsService.wand = WandService(deps, …)`,
+only when `deps.wand` is set). Prompts: `wand_facets.md` (variables `{"digest"}`), `wand_diagnose.md`
+(`{"digests", "contrast"}`), `wand_explain.md` (`{"hunks", "flips"}`); each states the JSON schema of its model, the
+rule "Cite span ids from the digests; a claim without a span id is discarded", and "Say 'likely cause', never 'the
+cause'".
+
+**Tests:**
+
+| File :: test | Asserts |
+|---|---|
+| `test_context.py::test_holdout_is_sealed` | `cases(role="holdout")` raises `HoldoutSealed` |
+| `…::test_train_trials_only` | a failed holdout trial is not returned |
+| `…::test_case_ids_in_prompts_are_logged` | `digest` adds a `case_in_prompt` line |
+| `test_diagnose.py::test_uncited_claims_dropped` | a claim whose span does not resolve → dropped, `uncited_dropped == 1` |
+| `…::test_small_groups_become_other` | groups of 2 merge |
+| `…::test_hypothesis_prefixed` | `"Likely cause: …"` |
+| `…::test_budget_stops_facets` | `Budget(limit=0)` → no facet call |
+| `test_explain.py::test_ranks_hunks_by_flips` | the hunk explaining 3 flips comes first |
+| `…::test_holdout_flips_skipped` | |
+| `test_wand_session.py::test_diagnose_needs_failures` | 422 `evals.wand_nothing_to_fix` |
+| `…::test_explain_needs_a_worse_compare` | 422 `evals.wand_not_worse` |
+| `…::test_try_creates_a_draft_and_quick_run` | draft ref `agent:<id>@0`, a `wand_quick` run with `agent_version=0`, holdout cases not in `case_ids` |
+| `…::test_try_only_drafts` | a `quick_checked` proposal → 409 `evals.wand_state_invalid` |
+| `…::test_quick_run_settled_confirms_hypothesis` | every explained case passing → `confirmed` |
+| `…::test_reject_transitions` | |
+| `test_database_wand_store.py::test_look_budget_in_one_transaction` | budget 2: two `add_look` succeed, the third returns None |
+
+**Acceptance:** `.venv/bin/python -m pytest tests/evals/services/wand tests/evals/infra -q`, `make check`.
+
+---
+
+## 3. Phase P3 — trust and scale
+
+P3 contains C P2-12 (insights), C P2-13 (monitors), C P3-01…P3-05, I-3 and every remaining wand assist (D-005). I-3
+(draw-to-annotate) needs no backend task: the drawn boxes are saved through `PATCH …/cases/{case_id}` (route 12) as
+an extraction expectation.
+
+---
+
+### BE-050 — Insights: failure clusters, routes 51–52, `evals.insights` body (C P2-12; D-150; B §1n)
+
+**Depends on:** BE-022, BE-023.
+
+**Files:** `evals/models/store_ports.py` (+ `OpsStore`), `evals/infra/stores/database_ops_store.py` (≈ 350, all of
+`OpsStore`), `evals/helpers/kmeans.py` (≈ 120), `evals/services/insights.py` (≈ 280), prompt
+`evals/prompts/insight_label.md` (variables `{"examples"}`; JSON `{{"label": "<short name>", "reasoning": "<one
+plain sentence>"}}`), `evals/api/ops_routes.py` (NEW, rows 52 here; row 51 in `run_routes.py`); tests
+`tests/evals/helpers/test_kmeans.py`, `tests/evals/services/test_insights.py`, `tests/evals/infra/stores/test_database_ops_store.py`.
+
+```python
+@runtime_checkable
+class OpsStore(Protocol):
+    # insights
+    async def put_insight(self, row: EvalInsightRow) -> None: ...                 # replaces the run's previous row
+    async def insight(self, run_id: str) -> EvalInsightRow | None: ...
+    # monitors and alerts (BE-051)
+    async def add_monitor(self, row: EvalMonitorRow) -> EvalMonitorRow: ...
+    async def monitor(self, monitor_id: str) -> EvalMonitorRow | None: ...
+    async def monitors_of(self, owner: str, *, agent_id: str | None) -> list[EvalMonitorRow]: ...
+    async def update_monitor(self, monitor_id: str, changes: JsonObject) -> EvalMonitorRow | None: ...
+    async def delete_monitor(self, monitor_id: str) -> None: ...                  # + its alerts
+    async def due_monitors(self, now: datetime) -> list[EvalMonitorRow]: ...      # enabled and next_at <= now
+    async def add_alert(self, row: EvalAlertRow) -> EvalAlertRow: ...
+    async def alerts(self, monitor_id: str) -> list[EvalAlertRow]: ...            # newest first
+    async def alert(self, alert_id: str) -> EvalAlertRow | None: ...
+    async def update_alert(self, alert_id: str, state: str) -> EvalAlertRow | None: ...
+    # review queues (BE-052)
+    async def add_queue(self, row: EvalReviewQueueRow, items: Sequence[EvalReviewItemRow]) -> None: ...
+    async def queue(self, queue_id: str) -> EvalReviewQueueRow | None: ...
+    async def queues_for(self, user_id: str) -> list[EvalReviewQueueRow]: ...     # owned or assigned, newest first
+    async def delete_queue(self, queue_id: str) -> None: ...
+    async def items(self, queue_id: str) -> list[EvalReviewItemRow]: ...          # position order
+    async def reserve_next(self, queue_id: str, user_id: str, now: datetime, until: datetime) -> EvalReviewItemRow | None:
+        """One transaction: the lowest-position undecided item not reserved by someone else (or whose
+        ``reserved_until < now``) → ``reserved_by = user_id``, ``reserved_until = until``."""
+    async def decide(self, item_id: str, user_id: str, decision: JsonObject, now: datetime) -> EvalReviewItemRow:
+        """Sets the decision and increments the queue's ``done`` atomically."""
+    async def release(self, item_id: str) -> None: ...
+    # cascades
+    async def delete_for_agent(self, agent_id: str) -> None: ...                 # monitors, alerts
+    async def delete_for_runs(self, run_ids: Sequence[str]) -> None: ...         # insights, queues and items
+```
+
+```python
+# helpers/kmeans.py
+def kmeans(vectors: np.ndarray, *, k: int, iterations: int = 20, seed: int = 0) -> np.ndarray:
+    """k-means++ initialisation (``np.random.default_rng(seed)``: first centre uniform, then each next centre drawn
+    with probability ∝ squared distance to the nearest chosen centre), then ``iterations`` Lloyd steps on cosine
+    distance (rows L2-normalised first; an empty cluster keeps its centre); returns labels (``int`` per row)."""
+def default_k(n: int) -> int:
+    """``max(2, round(sqrt(n / 2)))`` (00 §N), capped at ``n``."""
+```
+
+```python
+# services/insights.py
+MIN_CLUSTER: Final = 3
+
+class InsightsService:
+    async def get(self, run_id: str, ident: RequestIdentity) -> EvalInsightsResponse:
+        """Route 51: owned run; no row → ``state="none"``, empty lists, ``created_at=None``."""
+    async def start(self, run_id: str, ident: RequestIdentity) -> EvalJobAccepted:
+        """Route 52 (202): owned, settled; ``put_insight(state="running")``; ``jobs.start("insights", run_id, …)``."""
+    async def run(self, run_id: str) -> None:
+        """Handler body (OPS-004; finalize also publishes it under D-150):
+        1. Failed and errored trials; texts = ``"; ".join(failing reasons) + " " + response[:500]``.
+        2. ``embedder.embed(texts)``; fewer than ``2·MIN_CLUSTER`` trials → one cluster when ≥ 3, else all "other".
+        3. ``kmeans(k=default_k(n))``; clusters smaller than 3 → ``other``.
+        4. Per cluster one ``run_label_judge(…, "insight_label", {"examples": 5 texts})`` → ``name`` and ``plain``;
+           a failure → ``name = f"Group {i+1}"``, ``plain = ""``.
+        5. ``severity`` (03 §2.10 rule: high when share ≥ 0.3 or a zero-tolerance failure, medium ≥ 0.1, else low);
+           ``grader_ids`` = failing grader ids; ``status`` vs the baseline run's clusters: a cluster whose case set
+           overlaps a baseline cluster's by Jaccard ≥ 0.5 is ``persisting``, else ``new``; baseline clusters with no
+           match are not listed (``fixed`` is shown only by the front from the baseline's view).
+        6. ``trials.set_cluster`` per cluster; ``put_insight(state="ready")``; run-log ``insights_ready`` is OPS-010's;
+           ``notifier.changed(kind="insights", id=run_id)``. Exception → ``state="failed"`` and re-raise."""
+```
+
+Route 51 handler `evals.insights.get(run_id, ident)`; route 52 `evals.insights.start(run_id, ident)` in
+`ops_routes.py`, whose `build_ops_router(*, evals)` also holds rows 53–66 (BE-051, BE-052).
+
+**Tests:** kmeans determinism and two obvious blobs separated; `default_k(50) == 5`; insights: `test_small_clusters_go_to_other`,
+`test_label_failure_fallback_name`, `test_severity_rule`, `test_persisting_vs_new`, `test_trials_get_cluster_ids`;
+ops store CRUD + `reserve_next` concurrency (two reservers get different items).
+**Acceptance:** `.venv/bin/python -m pytest tests/evals/helpers/test_kmeans.py tests/evals/services/test_insights.py tests/evals/infra -q`, `make check`.
+
+---
+
+### BE-051 — Monitors and alerts, routes 53–60, `evals.monitor` body (C P2-13; D-009, D-152)
+
+**Depends on:** BE-022, BE-023, BE-050.
+
+**Files:** `evals/services/monitor.py` (≈ 330: `MonitorService`); rows 53–60 in `ops_routes.py`, mounted only when
+`monitors_enabled` (D-009); tests `tests/evals/services/test_monitor.py`.
+
+```python
+class MonitorService:
+    async def list(self, ident: RequestIdentity, *, agent_id: str | None) -> EvalMonitorsResponse: ...          # 53
+    async def create(self, body: EvalMonitorBody, ident: RequestIdentity) -> EvalMonitorInfo:
+        """54 (201): dataset owned, agent owned, ``registry.validate_all(body.graders)`` when set; ``spec =
+        {"graders": …, "scope", "trials", "budget_usd"}``; ``next_at = now + interval_hours``."""
+    async def get(self, monitor_id: str, ident: RequestIdentity) -> EvalMonitorInfo: ...                        # 55, 404 evals.monitor_not_found
+    async def update(self, monitor_id: str, patch: EvalMonitorPatch, ident: RequestIdentity) -> EvalMonitorInfo:
+        """56: a changed ``interval_hours`` sets ``next_at = now + interval``."""
+    async def delete(self, monitor_id: str, ident: RequestIdentity) -> None: ...                                 # 57
+    async def series(self, monitor_id: str, ident: RequestIdentity, *, grader: str, days: int) -> EvalMonitorSeries:
+        """58: ``days`` in {7, 30, 90} (else FastAPI 422 by ``Literal``); settled runs with this ``monitor_id``
+        created within ``days``, oldest first; point = ``summary.pass_rate`` (``grader == "pass_rate"``) or that
+        metric's ``estimate``; runs without that metric are skipped; ``threshold`` = dataset ``pass_bar`` or the
+        grader's threshold."""
+    async def alerts(self, monitor_id: str, ident: RequestIdentity) -> EvalAlertsResponse: ...                  # 59
+    async def update_alert(self, alert_id: str, patch: EvalAlertPatch, ident: RequestIdentity) -> EvalAlertInfo:
+        """60: owned (404 ``evals.alert_not_found``); ``state == "firing"`` → 422 ``evals.alert_state_invalid``;
+        sets the state; the monitor's ``alert_state`` = ``firing`` while any of its alerts fires, else the patched
+        state."""
+    async def schedule(self, monitor: EvalMonitorRow) -> None:
+        """Publish ``MONITOR`` with ``EvalJobPayload(job_id="", owner, fairness=fairness_key(owner),
+        ref_id=monitor_id)``, ``aggregate_id = monitor_id``, ``idempotency_key = f"{monitor_id}:{next_at.isoformat()}"``,
+        ``deliver_at = next_at``, ``priority = EVAL_PRIORITY`` (OPS-004 table). Called on create, on enable, on an
+        interval change and after each fire — the monitor reschedules itself; no polling loop exists."""
+    async def handle(self, event: TypedOutboxEvent[EvalJobPayload], ctx: HandlerContext) -> None:
+        """The ``MONITOR`` entry of ``job_handlers()``: the monitor still exists, is enabled and its ``next_at`` ≤ now
+        (else return: a stale scheduled row); ``fire``; ``schedule`` the next one."""
+    async def fire(self, monitor_id: str) -> str | None:
+        """The ``evals.monitor`` handler body (D-152): ``runs.start_as(EvalRunBody(dataset_id, agent_id, None,
+        scope, trials, graders, budget_usd), owner, purpose="monitor", monitor_id=…, check_budgets=True)``; a refusal
+        (any ``reader_error``) is logged ``eval_monitor_skipped`` and returns None; sets ``last_run_id`` and
+        ``next_at = now + interval``. Returns the run id."""
+    async def on_run_settled(self, run: EvalRunRow, settlement: RunSettlement) -> None:
+        """Registered with ``RunStats.add_settled_hook``; acts on ``purpose == "monitor"``: previous settled run of the monitor → ``compare_runs``;
+        alert when the primary outcome is ``regressed`` or ``a − b > alert_drop`` (``decline = a − b``): add an
+        ``EvalAlertRow(state="firing")``, monitor ``alert_state="firing"``, ``notifier.alert(owner,
+        EvalAlertEvent(…))``."""
+```
+
+**Tests:** `test_routes_absent_when_disabled`, `test_create_validates`, `test_create_schedules_with_idempotency_key`, `test_stale_scheduled_row_ignored`, `test_fire_starts_a_monitor_run`,
+`test_alert_on_regression`, `test_alert_on_drop_above_threshold` (0.80 → 0.74 with `alert_drop=0.05`),
+`test_no_alert_below_threshold`, `test_cannot_patch_to_firing`, `test_series_points_oldest_first`.
+**Acceptance:** `.venv/bin/python -m pytest tests/evals/services/test_monitor.py -q`, `make check`.
+
+---
+
+### BE-052 — Review queues, routes 61–66 (D-116; 03 §2.13, §3.4)
+
+**Depends on:** BE-038, BE-050.
+
+**Files:** `evals/services/review.py` (≈ 300: `ReviewService`); rows 61–66 in `ops_routes.py`, mounted only when
+`review_enabled`; tests `tests/evals/services/test_review.py`.
+
+```python
+RESERVATION_S: Final = 600       # 03 §2.13
+
+class ReviewService:
+    async def list(self, ident: RequestIdentity) -> EvalReviewQueuesResponse: ...                       # 61
+    async def create(self, body: EvalReviewQueueBody, ident: RequestIdentity) -> EvalReviewQueueInfo:
+        """62 (201): run owned; ``kind == "pairwise"`` needs ``other_run_id`` (422
+        ``evals.review_other_run_required``) owned and of the same dataset (422 ``evals.compare_dataset_mismatch``);
+        on a ``single`` queue ``other_run_id`` is ignored (stored as None). Items: one per case (``case_ids`` or every
+        case of the run; pairwise: every paired case) in case position order, ``trial_id`` = the case's trial 0 in
+        ``run_id``, ``other_trial_id`` = trial 0 in ``other_run_id``, ``swapped = int(sha256(item_id).hexdigest()[:2],
+        16) % 2 == 1``; ``total`` = item count."""
+    async def get(self, queue_id: str, ident: RequestIdentity) -> EvalReviewQueueInfo:
+        """63: owner or assignee (others → 404 ``evals.queue_not_found``); ``mine`` = items decided by the caller."""
+    async def delete(self, queue_id: str, ident: RequestIdentity) -> None: ...                          # 64, owner only
+    async def next(self, queue_id: str, ident: RequestIdentity) -> EvalReviewItemInfo | None:
+        """65: ``reserve_next`` for ``RESERVATION_S``; None → the route answers 204."""
+    async def decide(self, queue_id: str, item_id: str, body: EvalReviewDecision, ident: RequestIdentity) -> EvalReviewItemInfo:
+        """66. Access (03 §3.4, the same for 63 and 65): the queue's owner and its assignees pass; a caller who owns
+        the queue's **run** but is neither → 403 ``evals.review_not_assignee``; anyone else → 404
+        ``evals.queue_not_found``; an unknown item → 404 ``evals.item_not_found``. The item reserved by someone else
+        (``reserved_until`` in the future) → 409 ``evals.item_reserved``. ``skip`` → ``release`` and return the item
+        undecided. Single needs ``rating`` and no ``pick``, pairwise ``pick`` and no ``rating`` (else 422
+        ``evals.review_decision_invalid``). Single → a ``human`` score on the trial with ``RatingService.rate``
+        semantics; pairwise → a ``pairwise`` score row on the B trial with ``details.winner`` = the pick as given
+        (picks are already in the unswapped a/b order, 03 §2.13) and ``rated_by``; then ``decide``."""
+```
+
+The route for row 65 returns `evals.review.next_response(queue_id, ident)` from `evals/api/responses.py`
+(`Response(status_code=204)` when None, else the JSON of the item), keeping the one-statement rule.
+
+**Tests:** `test_pairwise_needs_other_run`, `test_items_and_swapped_rule`, `test_reservation_blocks_others` (409),
+`test_reservation_expires` (after 600 s another reviewer gets it), `test_single_decision_writes_human_score`,
+`test_pairwise_pick_is_unswapped`, `test_wrong_decision_shape_422`, `test_stranger_404`, `test_next_204_when_done`.
+**Acceptance:** `.venv/bin/python -m pytest tests/evals/services/test_review.py -q`, `make check`.
+
+---
+
+### BE-053 — Augment: robustness variants, route 25, and run `variants` (C P3-01; D-087; 02 §10.2–§10.3)
+
+**Depends on:** BE-021, BE-022, BE-050 (embedder wiring).
+
+**Files:** `evals/services/augment.py` (≈ 300: `AugmentService`), prompt `evals/prompts/augment.md` (variables
+`{"utterance", "kind"}`; returns JSON `{{"utterance": "<the rewritten request>"}}`), route 25; `RunPlanner` step 8
+changes; tests `tests/evals/services/test_augment.py`.
+
+```python
+class AugmentedUtterance(BaseModel):
+    utterance: str
+
+TYPO_RATE: Final = 0.05     # share of words with one swapped adjacent letter (deterministic, no LLM)
+
+def typo_variant(utterance: str, *, seed: int) -> str:
+    """``random.Random(seed)``: for each word of ≥ 4 letters, with probability ``TYPO_RATE`` swap two adjacent
+    inner letters; at least one word is changed when any word has ≥ 4 letters."""
+
+class AugmentService:
+    async def start(self, dataset_id: str, body: EvalAugmentBody, ident: RequestIdentity) -> EvalJobAccepted:
+        """Route 25 (202): owned dataset; ``case_ids`` in the dataset (404 ``evals.case_not_found``), [] = every
+        active case; ``jobs.start("augment", dataset_id, owner, body dump)``."""
+    async def run(self, dataset_id: str, body: EvalAugmentBody, owner: str) -> int:
+        """Handler body: per case × kind × ``n_per_case``: ``typo`` → ``typo_variant(seed=hash of case id and
+        index)``; other kinds → one ``complete_structured(prompts.render("augment", …), AugmentedUtterance)`` on the
+        judge model; near-duplicate rule of 02 §10.2 step 5 (cosine > 0.95 against the dataset's utterances, through
+        ``deps.embedder``) skips it; created as ``source="augment"``, ``status="candidate"``, role ``train``,
+        ``variant_of = EvalVariantLink(parent_case_id, relation="inv", transform=kind)``, expectations copied (02
+        §10.3 step 2), ``generator_model`` = the model used; ``touch_fingerprint``; ``notifier.changed(kind="dataset")``.
+        Returns the number created."""
+    async def run_variants(self, run_id: str) -> list[str]:
+        """``variants`` of a run (03 §2.8): called by ``RunPlanner.plan(run)`` when ``spec.variants`` is non-empty —
+        generates the variants of ``spec.case_ids`` as above **without** storing them in the working set: they are
+        stored as cases with ``status="archived"`` and ``source="metamorphic"`` (so no later run picks them), and their
+        ids are appended to the plan's keys (k = ``spec.trials``). They count in ``summary.generated`` only (D-060).
+        Returns the new case ids."""
+```
+
+`RunPlanner.plan_request` step 8: the `evals.variants_unavailable` refusal is removed; `RunPlanner.plan(run)` calls
+`AugmentService.run_variants(run.run_id)` when `spec.variants` is non-empty and reads the new snapshots through
+`CaseSource` by including them in a new dataset version (`VersionService.create(note=f"variants of run {run_id}")`,
+whose `cases` include archived variants of this run — `VersionService.create` gains `extra_case_ids`); the run row's
+`dataset_version` is updated to that version before prepare continues. Metamorphic metric (02 §10.3 step 5) is added to
+the summary as `details` of a breakdown row `by_source` key `"metamorphic"`.
+
+**Tests:** `test_typo_variant_deterministic`, `test_near_duplicates_skipped` (`FakeEmbedder` returning equal vectors),
+`test_variants_are_candidates_with_parent_link`, `test_run_variants_join_the_plan` (keys include the variant ids;
+they are not in later quick samples), `test_violation_rate_example` (the 02 §10.3 example through `summarize_run`).
+**Acceptance:** `.venv/bin/python -m pytest tests/evals/services/test_augment.py -q`, `make check`.
+
+---
+
+### BE-054 — Synthetic goldens from documents, route 26 (C P3-02, P3-03; 02 §10.2)
+
+**Depends on:** BE-030, BE-053. **Files:** `evals/services/synth.py` (≈ 360: `SynthService`, knowledge graph and
+goldens in one file; split into `synth_graph.py` when over 400), prompt `evals/prompts/synth_question.md` (variables
+`{"passages", "kind"}`, JSON `{{"utterance": "…", "answer": "…", "quote": "…"}}`); route 26; tests `test_synth.py`.
+
+```python
+class Golden(BaseModel):
+    utterance: str
+    answer: str
+    quote: str
+
+class SynthService:
+    async def start(self, dataset_id: str, body: EvalSynthBody, ident: RequestIdentity) -> EvalJobAccepted:
+        """Route 26 (202): owned dataset; each ``fixture_ids`` entry a ``document`` fixture of it (404
+        ``evals.fixture_not_found``); ``jobs.start("synth", dataset_id, owner, body dump)``."""
+    async def run(self, dataset_id: str, body: EvalSynthBody, owner: str) -> int:
+        """1. Documents: the fixtures' text (pre-parsed fixtures as stored; PDFs through ``pdfplumber`` text, lazy).
+        2. Passages: paragraphs of ≥ 40 words; ``random.Random(0)`` picks per kind: ``single_hop`` one passage,
+           ``multi_hop`` two passages sharing a capitalised word, ``not_found`` one passage and the instruction to ask
+           what it does not contain, ``conversation`` → ``SimulateService.case_of`` (BE-055).
+        3. ``body.n`` cases split evenly over ``body.kinds`` (remainder to the first kinds); one ``Golden`` call each.
+        4. Expectations: ``single_hop``/``multi_hop`` → ``EvalTextExpectation(reference=answer, key_facts=[numbers
+           of the answer])`` and ``EvalCitationsExpectation(gold_sources=[file], gold_passages=[quote])``;
+           ``not_found`` → ``EvalBehaviourExpectation(expect="not_found")``.
+        5. Near-duplicates skipped (02 §10.2 step 5); cases ``source="synth"``, ``candidate``, ``train``,
+           ``fixture_ids`` = the source fixtures, ``generator_model``; notify ``dataset``."""
+```
+
+**Tests:** `test_kinds_split`, `test_expectations_by_kind`, `test_generated_cases_never_holdout`, `test_unknown_fixture_404`.
+**Acceptance:** `.venv/bin/python -m pytest tests/evals/services/test_synth.py -q`, `make check`.
+
+---
+
+### BE-055 — Conversation simulator (C P3-04)
+
+**Depends on:** BE-054. **Files:** `evals/services/simulate.py` (≈ 200), prompt `evals/prompts/simulate_user.md`
+(variables `{"persona", "goal", "transcript"}`, JSON `{{"message": "…", "done": <true|false>}}`); tests `test_simulate.py`.
+
+```python
+class SimulatedTurn(BaseModel):
+    message: str
+    done: bool
+
+class SimulateService:
+    async def case_of(self, *, persona: str, goal: str, passages: Sequence[str], max_turns: int = 4) -> EvalCaseBody:
+        """A multi-turn case without running the agent: the simulator writes up to ``max_turns`` user messages
+        (each call sees the previous ones; stops on ``done``); all but the last become ``input.history``, the last
+        is ``input.utterance``; expectation ``EvalTextExpectation(rubric=goal)``; source ``simulate`` is set by the
+        caller (``SynthService``) with persona and goal in ``input.metadata`` (keys ``persona``, ``goal``)."""
+```
+
+The whole conversation is graded by the existing graders on the final answer with the history replayed by
+`TrialRunner` (BE-013), so no new grader is needed. **Tests:** `test_stops_on_done`, `test_history_and_utterance_split`,
+`test_max_turns`. **Acceptance:** `.venv/bin/python -m pytest tests/evals/services/test_simulate.py -q`, `make check`.
+
+---
+
+### BE-056 — Tool replay (C P3-05)
+
+No 05 code. The tool cassette of C P3-05 is delivered by 08: the gate's fixture/cassette lookup keyed by `(tool,
+canonical_json(args))` (SBX-004, D-164, D-165), the generic replay MCP server (SBX-007) and capture (SBX-008, with
+05's BE-044). This task is done when those three 08 tasks are done; its acceptance is theirs.
+
+---
+
+### BE-057 — Holdout refresh, route 27 (D-212)
+
+**Depends on:** BE-042, BE-045. **Files:** `evals/services/version_service.py` (+ `refresh_holdout`); route 27; test in
+`test_version_service.py`.
+
+```python
+    async def refresh_holdout(self, dataset_id: str, body: EvalHoldoutRefreshBody, ident: RequestIdentity) -> EvalDatasetInfo:
+        """Owned dataset; every promoted id an active case of the dataset (else 404 ``evals.case_not_found``); one
+        transaction through the new ``CaseStore.set_roles(dataset_id, roles: Mapping[str, EvalCaseRole])`` (one
+        ``@transactional`` store method updating every listed case) and ``DatasetStore.update_dataset``: every current holdout case → ``dev``; every promoted case →
+        ``holdout`` (D-212 — the only role change); ``holdout_generation += 1``; then
+        ``create(note="holdout refresh")`` (D-079 c). Look counts restart because looks are counted per generation."""
+```
+
+**Tests:** `test_holdout_moves_to_dev_and_promoted_become_holdout`, `test_generation_increments_and_version_created`,
+`test_inactive_promoted_case_refused`. **Acceptance:** `.venv/bin/python -m pytest tests/evals/services/test_version_service.py -q`, `make check`.
+
+---
+
+### BE-058 — Wand Propose: reflective edits, Pareto selection, route 78 (F §2(b); D-206, D-208, D-210; 02 §10.5)
+
+**Depends on:** BE-045.
+
+**Files:** `evals/services/wand/propose.py` (≈ 360), `evals/services/wand/risk.py` (≈ 160: risk flags, diff share,
+Pareto), prompt `evals/prompts/wand_propose.md` (variables `{"current", "cluster", "digests", "guards", "operators",
+"max_share"}`; JSON `{{"operator": "<add_rule|clarify|reorder|add_example|remove_contradiction>", "after_text": "…",
+"rationale": "…", "evidence": [{"case_id", "trial_id", "span_ids": […], "quote"}]}}`); route 78; tests
+`tests/evals/services/wand/test_propose.py`, `test_risk.py`.
+
+```python
+class Candidate(BaseModel):
+    operator: EvalEditOperator
+    after_text: str
+    rationale: str
+    evidence: list[EvalEvidence]
+
+def diff_share(base: str, candidate: str) -> float: ...                 # 02 §10.5 step 4 (example: 0.0650)
+def pareto(points: Sequence[tuple[str, float, float, int]]) -> list[str]:
+    """``(proposal_id, dev_pass_rate ↑, usd_per_case ↓, zero_tolerance_failures ↓)`` → ids of the non-dominated ones,
+    ordered by pass rate desc, then cost asc, then input order (02 §10.5 step 1)."""
+def risk_flags(*, base_run: RunData, candidate_run: RunData, diff_lines: Sequence[str], candidates_in_session: int,
+               same_family: bool, length_growth_flag: float) -> list[EvalRiskFlag]:
+    """02 §10.5 step 2, in the order of ``EvalRiskFlag``."""
+
+async def propose(ctx: WandContext, *, cluster: EvalDiagnosedCluster, target: EvalProposalTarget, base_text: str,
+                  k: int, completer: JudgeCompleter, budget: Budget, config: EvalsWandConfig) -> list[Candidate]:
+    """F §2(b) steps 1–3: minibatch = ``minibatch_failing`` failing train trials of the cluster and
+    ``minibatch_passing`` passing train trials of other cases (guards), digests through ``ctx.digest``; ``k``
+    reflector calls; a candidate whose ``diff_share > max_diff_share`` or whose operator is not one of the five is
+    discarded (D-208); uncited evidence is removed and a candidate with none left is discarded (D-215)."""
+```
+
+`WandService.propose(wand_id, body, ident)` (route 78, 202): session owned (404 `evals.wand_session_not_found`);
+`state` must be `diagnose` or `select` with a diagnosis (else 409 `evals.wand_state_invalid` with `status = state`);
+`spent_usd >= budget_usd` → 409 `evals.wand_budget_exhausted` (`budget`); a `cluster_id` not in the diagnosis → 422
+`evals.wand_nothing_to_fix`;
+`jobs.start("wand_propose", wand_id, …, body dump)`. Handler `run_propose(wand_id, body)`: target text =
+`instruction` → the agent version's instructions; `skill` → the skill's markdown through the skill store
+(`POST /v1/skills/{scope}/{name}/versions` is used only by Try, D-214); other target kinds → 422
+`evals.wand_state_invalid` before the job; round = `rounds + 1` (≤ `max_rounds`, else stop with
+`no_dev_improvement`); write each candidate as a proposal (`assist_type="propose_edit"`, `status="draft"`,
+`candidates_tried` = candidates generated in the session so far); then **Try** each automatically (BE-045
+`try_proposal`, now allowed for `propose_edit` — the P2 restriction is lifted here); when every quick run settled
+(`on_run_settled`), `pareto` over the round's candidates keeps at most `max_proposals` (others `rejected` with
+`rejected_reason = "not on the Pareto front"`), sets `risk_flags`, and applies the stopping rules of D-210 (two rounds
+whose best dev `ci95.low <= 0` → `stopped`/`no_dev_improvement`; session budget → `session_budget`). The skill-edit Try
+writes a skill draft version through a `SkillDrafts` port (`async def draft(scope, name, text, *, owner) -> int`,
+implemented in BE-026 over the skills service) and sets `draft_ref = f"skill:{scope}/{name}@{version}"`; its quick run
+passes the routing hint `name@version` through `input.metadata["skill"]` of every case (D-214).
+
+**Tests:** `test_diff_share_example` (0.0650), `test_pareto_example` (three candidates, one dominated),
+`test_risk_flag_longer_answers_example` (120 → 160 words flagged; 120 → 150 not), `test_touches_safety_keyword`,
+`test_candidates_over_max_share_discarded`, `test_uncited_candidate_discarded`, `test_state_and_budget_refusals`,
+`test_round_limit_stops`. **Acceptance:** `.venv/bin/python -m pytest tests/evals/services/wand -q`, `make check`.
+
+---
+
+### BE-059 — Wand Find gaps, Align judge, Structural; routes 79–81; `chart_readability` (F §2(c), (d), (f); D-109, D-211)
+
+**Depends on:** BE-039, BE-045, BE-058.
+
+**Files:** `evals/services/wand/gaps.py` (≈ 260), `evals/services/wand/align.py` (≈ 240), `evals/services/wand/structural.py`
+(≈ 280), prompts `wand_gaps.md` (`{"tags", "clusters", "tools"}` → JSON list of `{utterance, expected, rationale,
+tags}`), `wand_align.md` (`{"template", "disagreements"}` → JSON `{template, rationale}`), `wand_structural.md`
+(`{"clusters", "models", "skills", "tool_groups"}` → JSON list of `{kind, ref, rationale}`); `evals/services/graders/visuals.py`
++ `ChartReadabilityGrader` with prompt `chart_readability.md`; routes 79–81; tests
+`tests/evals/services/wand/test_gaps.py`, `test_wand_align.py`, `test_structural.py`, and
+`tests/evals/services/graders/test_visuals.py::test_chart_readability_judge`.
+
+- **Find gaps** (route 79, 202): dataset owned; `run_id` optional (owned); job `wand_gaps` on a new session
+  (`state="propose"`, baseline = the run or the dataset's latest settled run; none → 422 `evals.wand_nothing_to_fix`).
+  Handler: coverage = counts of active cases per (first tag, tools expected); one gaps call with the train clusters
+  and the agent's tool list; at most `body.n` cases created as `candidate`, role `train`, source `synth`, with a
+  `text` expectation from `expected` (D-211), near-duplicates skipped; notify `dataset`. The proposal envelope is one
+  proposal per created case (`assist_type="find_gaps"`, target `dataset`, `status="draft"`), so the UI lists them.
+- **Align judge** (route 80, 202): judge owned; human labels on the current version ≥ `wand.min_align_labels` (else
+  422 `evals.wand_too_few_labels` with `min`, `count`); held-out labels = trials with `int(sha256(trial_id)
+  .hexdigest()[:8], 16) % 10 >= 7` (D-109); handler: one align call on the train-label disagreements; κ of the
+  current and the proposed template on the held-out labels (re-judging the held-out trials' outputs from their
+  bundles with `run_judge`); proposal (`assist_type="align_judge"`, target `grader`, ref judge id, `base_version`,
+  `before_text`/`after_text` = templates) and the judge version's `alignment` gains `proposed_template`,
+  `proposed_kappa`, `n_heldout` and `would_flip_run_ids` (runs whose primary verdict changes when the held-out
+  re-judged values replace the old ones). Apply of an `align_judge` proposal = `JudgeService.update(spec=…)`, a new
+  judge version (D-108, D-216).
+- **Structural** (route 81, 202): agent, dataset and baseline run owned; job `wand_structural`; handler: one call
+  proposing at most `max_proposals` changes among `body.models`/`skills`/`tool_groups`; each becomes a proposal
+  (target `model`, `skill` or `tool_group`) whose Try creates an agent draft with that change and a quick run on
+  dev cases; the card's frontier is the (dev pass rate, usd_per_case) of baseline and candidates (read from the quick
+  runs' summaries); the recommendation sentence uses non-inferiority (F §2(f)).
+- **chart_readability** (L3, P3): `run_judge` on the chart artifact JSON (`outputs` = the option text, the rendered
+  PNG is not available server-side), built-in template `CHART_TEMPLATE = "## Chart option\n{{outputs}}\n\n## Is it
+  readable? Title, axis names, units, legend, at most 12 categories.\n"`; register it in `default_registry()`.
+
+**Tests:** gaps: `test_gaps_are_train_candidates`, `test_gaps_need_a_run`; align: `test_too_few_labels`,
+`test_heldout_split_rule`, `test_apply_creates_judge_version`; structural: `test_proposals_per_kind`,
+`test_try_creates_model_draft`; `test_chart_readability_judge`.
+**Acceptance:** `.venv/bin/python -m pytest tests/evals/services/wand tests/evals/services/graders/test_visuals.py -q`, `make check`.
+
+---
+
+### BE-060 — Wand loop: confirm, apply, unseal, looks; routes 82–85 (F §3–§4; D-202…D-207, D-210, D-213, D-217; 02 §10.4–§10.5)
+
+**Depends on:** BE-045, BE-057, BE-058.
+
+**Files:** `evals/services/wand/loop.py` (≈ 200: the state machine), `evals/services/wand/confirm.py` (≈ 360: confirm,
+unseal, looks, apply); routes 82–85; tests `tests/evals/services/wand/test_loop.py`, `test_confirm.py`, `test_apply.py`.
+
+```python
+# loop.py — the session state machine (F §4); every write of state goes through advance()
+TRANSITIONS: Mapping[EvalWandState, frozenset[EvalWandState]] = {
+    "diagnose": frozenset({"propose", "explain", "stopped", "rejected"}),
+    "explain": frozenset({"quick_check", "stopped", "rejected"}),
+    "propose": frozenset({"quick_check", "stopped", "rejected"}),
+    "quick_check": frozenset({"select", "stopped", "rejected"}),
+    "select": frozenset({"propose", "confirm", "stopped", "rejected"}),
+    "confirm": frozenset({"review", "select", "stopped", "rejected"}),
+    "review": frozenset({"apply", "select", "stopped", "rejected"}),
+    "apply": frozenset({"monitor", "stopped"}),
+    "monitor": frozenset({"stopped"}),
+    "stopped": frozenset(),
+    "rejected": frozenset({"propose"}),
+}
+async def advance(store: WandStore, wand_id: str, to: EvalWandState, *, stop_reason: EvalStopReason | None = None) -> None:
+    """Refuses a transition not in ``TRANSITIONS`` with 409 ``evals.wand_state_invalid`` (``status`` = current)."""
+```
+
+```python
+# confirm.py
+class WandConfirm:
+    async def confirm(self, proposal_id: str, body: EvalConfirmBody, ident: RequestIdentity) -> EvalHoldoutLookInfo:
+        """Route 82 (202), 02 §10.4 step 3:
+        1. Proposal owned; status ``quick_checked`` (else 409 ``evals.wand_state_invalid``).
+        2. Session confirmed count ≥ 2 → 409 ``evals.wand_confirm_limit`` (D-205); session spend ≥ budget → 409
+           ``evals.wand_budget_exhausted``.
+        3. Baseline: a settled ``wand_confirm`` run of the parent version on the same dataset version with the same
+           holdout cases; none → start it first with ``runs.start_as(…, purpose="wand_confirm", case_ids=holdout ids
+           read by the service itself — not through WandContext —, trials=3, check_budgets=False)``; it records no look.
+        4. Candidate: ``start_as(…agent_version=0 or the skill hint…, purpose="wand_confirm", proposal_id, trials=3)``;
+           ``confirm_run_id`` set; ``margin = body.margin`` frozen in the run spec (declared before the run, F §2(f)).
+        5. Judge rule D-217: when ``family(wand_model) == family(judge_model)`` (prefix before the first ``/``), the
+           confirm runs' judge refs are those frozen at session start and the proposal gets ``same_family_judge``.
+        6. ``add_look(EvalHoldoutLookRow(run_id=candidate, proposal_id, wand_id, verdict=None, unseal=False), budget=
+           wand.look_budget)``; None → 409 ``evals.wand_look_budget_exhausted`` (``count``) and the candidate run is
+           cancelled.
+        7. Session ``state="confirm"``. Returns the look (verdict None until settled)."""
+    async def on_confirm_settled(self, run: EvalRunRow) -> None:
+        """Settled hook for ``wand_confirm`` candidate runs: ``compare_runs(baseline, candidate, margin=…)``; second
+        confirm of the session → Holm over the two primary p-values and re-decide both (D-205, correction ``holm``);
+        Ladder (D-204, 02 §10.4 step 6) → ``ladder_held``; look ``verdict`` and rounded interval (D-203,
+        ``floor(100x + 0.5)/100``); proposal → ``confirmed`` (``improved``/``non_inferior``) or ``rejected`` with
+        ``rejected_reason = f"confirm: {outcome}"`` (03 §2.14 transitions); stopping rule (D-210: ``regressed`` or
+        ``inconclusive`` → session ``stopped``/``confirm_failed``); else session ``review``."""
+    async def apply(self, proposal_id: str, body: EvalApplyBody, ident: RequestIdentity) -> EvalProposalInfo:
+        """Route 83, the gate of D-207 / 02 §10.5 step 3 in this order: status ``confirmed`` and verdict ``improved``
+        or ``non_inferior`` (else 409 ``evals.wand_not_confirmed``); zero new zero-tolerance failures on holdout and
+        no L1/L2 metric ``regressed`` and ``usd_per_case`` not above the dataset's ``cost_latency`` ceiling when one
+        exists (else 409 ``evals.wand_safety_gate`` with ``graders`` = the failing metric names joined by ", ");
+        ``spot_checked`` False → 422 ``evals.wand_spot_check_required``. Then: instruction/model/tool-group target →
+        ``AgentVersionsService.publish`` of the draft through ``update_with_version(…, maker(…, parent_version=base,
+        proposal_id=proposal_id))`` (D-213); skill target → publish the skill draft version, and with
+        ``canary_percent > 0`` the weighted A/B rollout of the skill store (D-214); ``align_judge`` → new judge version.
+        Proposal ``applied``, ``applied_version``, ``decided_by``; session ``apply`` then ``monitor`` (when a monitor
+        exists for the agent and dataset) or ``stopped`` with ``stop_reason="applied"``."""
+    async def unseal(self, proposal_id: str, ident: RequestIdentity) -> EvalCompareResponse:
+        """Route 84: proposal confirmed or rejected after confirm (has ``confirm_run_id``), else 409
+        ``evals.wand_state_invalid``; ``add_look(unseal=True)`` (one more look; None → 409
+        ``evals.wand_look_budget_exhausted``); returns the full ``compare_runs(baseline, candidate)``; afterwards the
+        confirm run is no longer sealed (``RunReads.sealed``)."""
+    async def looks(self, dataset_id: str, ident: RequestIdentity) -> EvalHoldoutLooksResponse:
+        """Route 85: dataset owned; looks of every generation, newest first, with ``looks_used`` (current generation)
+        and ``look_budget``."""
+    async def spot_check_trials(self, proposal_id: str, ident: RequestIdentity) -> list[str]:
+        """The up to ``wand.spot_check`` fail→pass holdout trial ids the approver views (D-207); returned in
+        ``EvalProposalInfo.evidence`` of an unsealed or confirmed proposal for the approver only — never in a wand
+        prompt."""
+```
+
+Rollback (D-213) is the existing `POST /v1/agents/{agent_id}/versions/{parent_version}/restore` (BE-018).
+
+**Tests (`test_confirm.py`, `test_apply.py`, `test_loop.py`):** `test_look_budget_exhausted` (budget 2 → third confirm
+409), `test_confirm_limit_two`, `test_ladder_held_example` (best b 0.72; new 0.73 held; 0.75 reported),
+`test_holm_on_second_confirm_example` (p 0.03, 0.04 → 0.06 each; improved → non_inferior),
+`test_interval_rounding_example` (−0.0149, 0.0851 → −0.01, 0.09), `test_baseline_confirm_run_costs_no_look`,
+`test_same_family_judge_flag`, `test_apply_gate_order` (each refusal key in order), `test_apply_creates_version_with_lineage`
+(`parent_version`, `proposal_id` on the new version), `test_unseal_costs_a_look_and_unseals`,
+`test_invalid_transition_409`. **Acceptance:** `.venv/bin/python -m pytest tests/evals/services/wand -q`, `make check`.
+
+---
+
+### BE-061 — P3 closing: cascades and job handlers complete
+
+**Depends on:** BE-050…BE-060. **Files:** `evals_service.py` (`agent_deleted` gains `ops.delete_for_agent`,
+`wand.delete_for_agent`; `DatasetService.delete_owned` gains `wand.delete_looks_for_dataset` and
+`ops.delete_for_runs`); `job_handlers()` complete. **Tests:** `tests/evals/services/test_evals_service.py::
+test_full_cascade` (an agent with a dataset, runs, insights, a monitor with an alert, a review queue, a wand session
+with proposals and looks → everything gone, D-093), `test_job_handlers_cover_every_built_job` (keys = the 15 event
+types of `evals/models/jobs.py` other than `PREPARE`, `SHARD`, `FINALIZE`, minus `SWEEP` which OPS-015 adds).
+**Acceptance:** `.venv/bin/python -m pytest tests/evals -q`, `make check`.
+
+---
+
+## 4. LATER — developer mode (not built; D-006, D-260)
+
+These tasks are specified so the seams stay open; none is built in P1–P3, and no code, flag or stub for them is
+merged before LATER (D-010).
+
+### BE-070 — Repo-agent run target (C L-01; D-261)
+
+`EvalRunBody` gains `target: EvalRunTarget | None = None` (`EvalRunTarget(kind: Literal["user_agent", "repo_agent"],
+agent_dir: str = "", overlays: list[str] = [])`, a new wire model added to 03 at that time); `AgentVersions` gains a
+second implementation `RepoAgentVersions.resolve(agent_dir, overlays) -> ResolvedAgent` whose fingerprint is
+`fingerprint([sha256 of agent.yaml, of each overlay, of every prompt/skill file under the dir in sorted path order])`;
+`eval_runs.target` stores `{"kind": "repo_agent", "agent_dir", "overlays", "fingerprint"}`; SBX-003 builds the sandbox
+from `agent_dir` instead of the snapshot. Tests: `tests/evals/services/test_repo_target.py` (fingerprint stable across
+runs, changes when a prompt file changes).
+
+### BE-071 — pytest plugin (C L-02)
+
+`src/adk_agentic_toolkit/evals/services/pytest_plugin.py` (entry point `pytest11 = {adk_evals =
+"adk_agentic_toolkit.evals.services.pytest_plugin"}` in `pyproject.toml`): fixture `eval_agent(request)` building the
+agent of `--eval-agent-dir`; `assert_eval(dataset_path, *, min_pass: float, graders: list[EvalGraderSpec] | None = None,
+trials: int = 1)` runs the legacy `EvalRunner` (or, with graders, `TrialRunner` + `grade_all` per case) and raises
+`AssertionError(eval_markdown(report))` when the Wilson lower bound of the pass rate is below `min_pass`. Tests:
+`tests/evals/services/test_pytest_plugin.py` using `pytester`.
+
+### BE-072 — CLI `--gate=paired` (C L-03)
+
+`adk-toolkit eval … --gate paired --baseline report.json --alpha 0.05 --margin 0.02`: pairs the two `EvalReport`s'
+results by utterance, builds two in-memory `RunData` (BE-023) and calls `compare_runs`; exit 1 only when the primary
+outcome is `regressed`; prints the outcome sentence and the MDE. Tests: `tests/agent_bootstrap/cli/test_eval_gate.py`
+(a regressed pair exits 1; an inconclusive one exits 0 and prints the MDE).
+
+### BE-073 — Repo agents in the UI (C L-04)
+
+`GET /v1/evals/repo-agents` (operation id `evals.repo_agents.list`, added to 03 at that time) listing the agent
+directories of `evals.repo_agents_dirs` (a new config key at that time) behind `evals.repo_agents_enabled` (default
+false); runs use BE-070's target.
+
+### BE-074 — CI recipe (C L-05)
+
+A docs page `guides/evals-ci.md` describing the workflow of OPS-018 (08) with `--gate paired`. No code.
+
+---
+
+## 5. Traceability
+
+### 5.1 Endpoints (03 §5) → task
+
+| # | operation_id | Task | Phase |
+|---|---|---|---|
+| 1 | `evals.datasets.list` | BE-027 (service BE-021) | P1 |
+| 2 | `evals.datasets.create` | BE-027 (BE-021) | P1 |
+| 3 | `evals.datasets.get` | BE-027 (BE-021) | P1 |
+| 4 | `evals.datasets.update` | BE-027 (BE-021) | P1 |
+| 5 | `evals.datasets.delete` | BE-027 (BE-021) | P1 |
+| 6 | `evals.datasets.versions` | BE-027 (BE-021) | P1 |
+| 7 | `evals.datasets.tag` | BE-042 | P2 |
+| 8 | `evals.datasets.version_cases` | BE-042 | P2 |
+| 9 | `evals.cases.list` | BE-027 (BE-021) | P1 |
+| 10 | `evals.cases.add` | BE-027 (BE-021) | P1 |
+| 11 | `evals.cases.bulk` | BE-042 | P2 |
+| 12 | `evals.cases.update` | BE-027 (BE-021) | P1 |
+| 13 | `evals.cases.delete` | BE-027 (BE-021) | P1 |
+| 14 | `evals.datasets.quick` | BE-042 | P2 |
+| 15 | `evals.imports.preview` | BE-024 | P1 |
+| 16 | `evals.imports.commit` | BE-024 | P1 |
+| 17 | `evals.cases.from_feedback` | BE-041 | P2 |
+| 18 | `evals.cases.from_sessions` | BE-041 | P2 |
+| 19 | `evals.fixtures.list` | BE-030 | P2 |
+| 20 | `evals.fixtures.add` | BE-030 | P2 |
+| 21 | `evals.fixtures.delete` | BE-030 | P2 |
+| 22 | `evals.fixtures.content` | BE-030 | P2 |
+| 23 | `evals.fixtures.capture` | BE-044 | P2 |
+| 24 | `evals.graders.suggest` | BE-025 | P1 |
+| 25 | `evals.datasets.augment` | BE-053 | P3 |
+| 26 | `evals.datasets.synth` | BE-054 | P3 |
+| 27 | `evals.datasets.refresh_holdout` | BE-057 | P3 |
+| 28 | `evals.graders.catalog` | BE-025 | P1 |
+| 29 | `evals.judges.list` | BE-038 | P2 |
+| 30 | `evals.judges.create` | BE-038 | P2 |
+| 31 | `evals.judges.get` | BE-038 | P2 |
+| 32 | `evals.judges.update` | BE-038 | P2 |
+| 33 | `evals.judges.delete` | BE-038 | P2 |
+| 34 | `evals.judges.align` | BE-039 | P2 |
+| 35 | `evals.runs.estimate` | BE-027 (BE-022) | P1 |
+| 36 | `evals.runs.start` | BE-027 (BE-022) | P1 |
+| 37 | `evals.runs.list` | BE-027 (BE-022) | P1 |
+| 38 | `evals.runs.get` | BE-027 (BE-022) | P1 |
+| 39 | `evals.runs.cancel` | BE-027 (BE-022) | P1 |
+| 40 | `evals.runs.log` | BE-043 | P2 |
+| 41 | `evals.runs.export` | BE-043 (lines: OPS-014) | P2 |
+| 42 | `evals.runs.events` | BE-027 (BE-022) | P1 |
+| 43 | `evals.trials.list` | BE-027 (BE-022) | P1 |
+| 44 | `evals.trials.get` | BE-027 (BE-022) | P1 |
+| 45 | `evals.trials.turns` | BE-027 (BE-022) | P1 |
+| 46 | `evals.trials.bundle` | BE-027 (BE-022) | P1 |
+| 47 | `evals.trials.artifact` | BE-043 | P2 |
+| 48 | `evals.trials.rate` | BE-038 | P2 |
+| 49 | `evals.runs.compare` | BE-027 (BE-023) | P1 |
+| 50 | `evals.runs.pairwise` | BE-040 | P2 |
+| 51 | `evals.insights.get` | BE-050 | P3 |
+| 52 | `evals.insights.start` | BE-050 | P3 |
+| 53 | `evals.monitors.list` | BE-051 | P3 |
+| 54 | `evals.monitors.create` | BE-051 | P3 |
+| 55 | `evals.monitors.get` | BE-051 | P3 |
+| 56 | `evals.monitors.update` | BE-051 | P3 |
+| 57 | `evals.monitors.delete` | BE-051 | P3 |
+| 58 | `evals.monitors.series` | BE-051 | P3 |
+| 59 | `evals.monitors.alerts` | BE-051 | P3 |
+| 60 | `evals.alerts.update` | BE-051 | P3 |
+| 61 | `evals.review.list` | BE-052 | P3 |
+| 62 | `evals.review.create` | BE-052 | P3 |
+| 63 | `evals.review.get` | BE-052 | P3 |
+| 64 | `evals.review.delete` | BE-052 | P3 |
+| 65 | `evals.review.next` | BE-052 | P3 |
+| 66 | `evals.review.decide` | BE-052 | P3 |
+| 71 | `evals.wand.diagnose` | BE-045 | P2 |
+| 72 | `evals.wand.explain` | BE-045 | P2 |
+| 73 | `evals.wand.sessions` | BE-045 | P2 |
+| 74 | `evals.wand.session` | BE-045 | P2 |
+| 75 | `evals.wand.proposal` | BE-045 | P2 |
+| 76 | `evals.wand.try` | BE-045 | P2 |
+| 77 | `evals.wand.reject` | BE-045 | P2 |
+| 78 | `evals.wand.propose` | BE-058 | P3 |
+| 79 | `evals.wand.gaps` | BE-059 | P3 |
+| 80 | `evals.wand.align` | BE-059 | P3 |
+| 81 | `evals.wand.structural` | BE-059 | P3 |
+| 82 | `evals.wand.confirm` | BE-060 | P3 |
+| 83 | `evals.wand.apply` | BE-060 | P3 |
+| 84 | `evals.wand.unseal` | BE-060 | P3 |
+| 85 | `evals.wand.looks` | BE-060 | P3 |
+| 90 | `agents.versions.list` | BE-018 | P1 |
+| 91 | `agents.versions.draft` | BE-018 | P1 |
+| 92 | `agents.versions.discard_draft` | BE-018 | P2 (built with P1's BE-018; 03 tags it P2 for the front) |
+| 93 | `agents.versions.publish` | BE-018 | P2 (same note) |
+| 94 | `agents.versions.get` | BE-018 | P1 |
+| 95 | `agents.versions.restore` | BE-018 | P1 |
+
+Rows 67–70 and 86–89 are reserved (03 §5). 87 endpoints, each in exactly one task.
+
+Note on rows 92–93: D-010 forbids merging server code ahead of its phase. BE-018 therefore lands rows 92 and 93 in a
+**separate P2 change** (BE-018b: the two handlers and `discard_draft`/`publish` service methods with their tests
+`test_publish_turns_the_draft_into_the_next_version`, `test_discard_draft`); everything else of BE-018 is P1.
+
+### 5.2 Tables (04 §1) → task
+
+| Table | Schema task | Store / code task |
+|---|---|---|
+| `user_agents` (ALTER `current_version`) | BE-004 | BE-018 |
+| `user_agent_versions` | BE-004 | BE-018 |
+| `eval_datasets` | BE-004 | BE-020 (`DatabaseDatasetStore`), BE-021 |
+| `eval_dataset_versions` | BE-004 | BE-020, BE-021, BE-042, BE-057 |
+| `eval_cases` | BE-004 | BE-020 (`DatabaseCaseStore`), BE-021, BE-024, BE-041, BE-042 |
+| `eval_fixtures` | BE-004 | BE-020 (`DatabaseCaseStore` as `FixtureStore`), BE-030 |
+| `eval_judges` | BE-004 | BE-020 (`DatabaseJudgeStore`), BE-038 |
+| `eval_judge_versions` | BE-004 | BE-020, BE-038, BE-039, BE-059 |
+| `eval_runs` | BE-004 | BE-020 (`DatabaseRunStore`), BE-022; counters by OPS-005 |
+| `eval_trials` | BE-004 | BE-020 (`DatabaseTrialStore`), BE-022 reads; writes by OPS-005/OPS-007 |
+| `eval_scores` | BE-004 | BE-020, BE-038 (human), BE-040 (pairwise), BE-052 |
+| `eval_run_events` | BE-004 | BE-020 (reads), BE-043; writes by OPS-010 |
+| `eval_insights` | BE-004 | BE-050 (`DatabaseOpsStore`) |
+| `eval_monitors` | BE-004 | BE-050 (store), BE-051 |
+| `eval_alerts` | BE-004 | BE-050 (store), BE-051 |
+| `eval_review_queues` | BE-004 | BE-050 (store), BE-052 |
+| `eval_review_items` | BE-004 | BE-050 (store), BE-052 |
+| `eval_wand_sessions` | BE-004 | BE-045 (`DatabaseWandStore`), BE-058…BE-060 |
+| `eval_proposals` | BE-004 | BE-045, BE-058…BE-060 |
+| `eval_holdout_looks` | BE-004 | BE-045 (`add_look`), BE-060 |
+
+### 5.3 Graders (03 §2.7.1) → task
+
+| grader_id | Task | | grader_id | Task |
+|---|---|---|---|---|
+| `classification`, `multi_label`, `field_match`, `numeric` | BE-015 | | `chart_valid`, `chart`, `diagram_valid`, `diagram` | BE-033 |
+| `text_facts` | BE-015 | | `chart_readability` | BE-059 |
+| `judge` | BE-017 | | `spreadsheet_valid`, `spreadsheet` | BE-034 |
+| `trajectory`, `intents`, `plan_shape` | BE-016 | | `document_valid`, `sections`, `required_facts`, `section_judge` | BE-031 |
+| `behaviour`, `cost_latency` | BE-016 | | `safety` | BE-035 |
+| `citations`, `retrieval` | BE-032 | | `extraction` | BE-036 |
+| `pairwise` | BE-040 | | `contract_template`, `contract_faithfulness`, `contract_consistency`, `clause_judge` | BE-037 |
+| `human` | BE-038 | | legacy (`tools` … `sub_agent_answer`) | BE-014 |
+
+### 5.4 Source tasks → BE tasks
+
+| Source id (00 D-003…D-006) | BE task(s) |
+|---|---|
+| C P1-01 | BE-001 |
+| C P1-02 | BE-007 |
+| C P1-03 | BE-006, BE-009 (and BE-008, BE-010 for the 02 helper modules) |
+| C P1-04 | BE-011, BE-012 |
+| C P1-05 | BE-013, BE-014 |
+| C P1-06 | BE-013 (`CallTrace`) |
+| C P1-07 | BE-015 |
+| C P1-08 | BE-016 |
+| C P1-09 | BE-017 |
+| C P1-10 | BE-018 |
+| C P1-11 | BE-004 |
+| C P1-12 | BE-019 |
+| C P1-13 | BE-020 |
+| C P1-14 | BE-022 (orchestration; pipeline = OPS-004…OPS-009) |
+| C P1-15 | OPS-004 (08) |
+| C P1-16 | BE-026 (+ OPS-010/OPS-012 for progress and bundles) |
+| C P1-17 | BE-021, BE-022, BE-023 |
+| C P1-18 | BE-026, BE-027 |
+| C P1-19 | BE-024 |
+| C P1-20 | BE-025 |
+| C P1-21 | BE-002, BE-029 |
+| CLI additions (D-262) | BE-028 |
+| C P2-14 | BE-030 |
+| C P2-01 … P2-11 | BE-031, BE-032, BE-033, BE-034, BE-035, BE-038, BE-038, BE-039, BE-040, BE-041, BE-042 |
+| I-1, I-2 | BE-036, BE-024 (import of boxes), BE-030 (page sizes) |
+| I-4 (chart golden capture) | no new backend: a playground run (D-230) and `PATCH …/cases/{id}` with the corrected chart expectation |
+| I-5 | BE-037 |
+| I-6 | BE-016 (`intents`) |
+| I-7 (checklist builder) | front only (06); stored as contract/document expectations through route 12 |
+| E-8 (route) | BE-043 |
+| Wand Diagnose, Explain, Try (ablation), Reject | BE-045 |
+| C P2-12 | BE-050 |
+| C P2-13 | BE-051 |
+| C P3-01 | BE-053 |
+| C P3-02, P3-03 | BE-054 |
+| C P3-04 | BE-055 |
+| C P3-05 | BE-056 (delivered by SBX-004/007/008) |
+| I-3 | no backend task (route 12) |
+| Review queues | BE-052 |
+| Holdout refresh | BE-057 |
+| Wand Propose / Gaps / Align / Structural / Confirm / Apply / Unseal | BE-058, BE-059, BE-060 |
+| C L-01 … L-05 | BE-070 … BE-074 |
