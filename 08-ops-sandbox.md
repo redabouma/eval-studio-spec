@@ -77,7 +77,7 @@ FAIRNESS_PREFIX = "eval:"
 PAUSED_REQUEUE_S = 60
 #: Seconds the cancel path waits before finalize settles a cancelled run with claimed events (OPS-008).
 CANCEL_FINALIZE_DELAY_S = 10
-#: Seconds between two daily sweeps (OPS-016).
+#: Seconds between two daily sweeps (OPS-015).
 SWEEP_INTERVAL_S = 86400
 
 
@@ -97,7 +97,7 @@ names; the signatures below are the contract both files implement.
 | `EvalRunRow`, `EvalTrialRow`, `EvalScoreRow`, `EvalRunEventRow`, every table | `Pkg/evals/models/db/` (04) | SQL in `evals/infra/` only |
 | `EvalsService.start_run(body, ident)` | `Pkg/evals/services/evals_service.py` | inserts the run row (`status="queued"`) and calls `RunPipeline.publish_prepare` (OPS-006) in the same transaction |
 | `EvalsService.cancel_run(run_id, ident)` | same | owner check, then `RunPipeline.cancel(run_id, user_id=ident.user_id)` (OPS-008) |
-| `EvalsService.agent_deleted(agent_id)` | same | calls `RetentionService.delete_runs(run_ids)` (OPS-016) for the bundle and artifact keys |
+| `EvalsService.agent_deleted(agent_id)` | same | calls `RetentionService.delete_runs(run_ids)` (OPS-015) for the bundle and artifact keys |
 | `TrialRunner` + `grade_all` | `Pkg/evals/services/trial_runner.py`, `…/graders/` | wrapped by the `TrialWork` port (OPS-007 §"port") |
 | `RunStats.summarize(run_id) -> RunSettlement` | `Pkg/evals/services/run_stats.py` | finalize (OPS-008) |
 | `messages.en.yaml` / `messages.fr.yaml` | `Pkg/evals/` | the 20 `evals.log.<code>` keys of 03 §8 (written by OPS-010) |
@@ -2544,8 +2544,9 @@ cases (one case's input asks for a chart, one calls a `write` test tool `book_tr
 `effects="write"`, one calls `create_entity`), `FakeLlm` scripted accordingly, k = 2 → 6 trials in 1 shard. A spy on the
 app's `AppEventBus.publish` records every event.
 
-**Snapshot before** (`snapshot(app)` helper in the test file): for every table in `SQLModel.metadata.sorted_tables`
-**except** names starting with `eval_` and `outbox_events`: `(table name, row count, sha256 of the canonical JSON of all
+**Snapshot before** (`snapshot(app)` helper in the test file): the `outbox_events` rows whose `event_type` does not
+start with `evals.` (count and hash, as below); and for every table in `SQLModel.metadata.sorted_tables` **except**
+names starting with `eval_` and `outbox_events`: `(table name, row count, sha256 of the canonical JSON of all
 rows ordered by primary key)`; the ADK tables `sessions`, `events`, `app_states`, `user_states` the same way (read with
 `sqlalchemy.inspect` + `SELECT *`); the app's artifact storage keys (the memory backend's dict keys) not starting with
 `evals/`; the memory RAG index's document count; the app's `MemoryService` search for `u1` with query "chart".
@@ -2794,7 +2795,7 @@ class RetentionService:
    `priority=EVAL_PRIORITY`. `handle_sweep` = `sweep()` then `schedule_next()` (the idempotency key makes a second
    pod's publish a no-op). Boot: `wire_eval_jobs` (OPS-004) calls `await retention.schedule_next()` once after the
    registrations (from `Agent.startup`, inside `start_outbox` before `outbox_startup`; `wire_eval_jobs` becomes
-   `async`). The job's registration is the "other evals jobs" row of OPS-004 (2 attempts, 1800 s, concurrency 1).
+   `async` and `start_outbox` calls `await wire_eval_jobs(...)`). The job's registration is the "other evals jobs" row of OPS-004 (2 attempts, 1800 s, concurrency 1).
 
    `delete_runs(run_ids)`: `keys = await store.run_blob_keys(run_ids)`; delete each key from storage (errors logged);
    returns the count. 05's `EvalsService.agent_deleted(agent_id)` (D-093) calls it **before** deleting the rows, and
@@ -2909,3 +2910,433 @@ reads `docs/dashboards.md` and asserts that the eleven D-191 event names and the
 **Done when.** [ ] section appended verbatim · [ ] mapping fields added · [ ] tests green.
 
 ---
+### OPS-017 — Dedicated eval worker: role, event-type filters, drain on SIGTERM, readiness probe, deployment contract (S-6 / E-12, D-173, D-185)
+
+**Goal.** From P2, eval shards run in a separate deployment of the same image: API pods never claim `evals.*`,
+worker pods claim only `evals.*`, a SIGTERM lets in-flight shards finish within `outbox.drain_s`, `/ready` can check
+that the outbox worker is alive, and the platform team has the env vars, probes and egress allowlist to deploy it.
+
+**Depends on.** OPS-004 … OPS-008.
+
+**Config (new keys; not eval keys, so not in 00 §N — defaults keep today's behaviour).**
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `outbox.event_types.include` | `list[str]` | `[]` | when non-empty, the pod claims only these types |
+| `outbox.event_types.exclude` | `list[str]` | `[]` | the pod never claims these types |
+| `outbox.drain_s` | `float ≥ 0` | `0.0` | seconds a stopping pod waits for running handlers after it stops claiming |
+| `server.ready_checks` | `list[Literal["db", "outbox"]]` | `["db"]` | what `/ready` verifies |
+
+Patterns are an exact event type or a prefix ending in `.*` (`"evals.*"`); any other `*` is refused at config load with
+`ValueError("outbox.event_types: only a trailing .* wildcard is allowed: <pattern>")`.
+
+**Files.**
+
+1. CHANGED `Pkg/outbox/config/config.py`:
+
+```python
+class OutboxEventTypesConfig(BaseModel):
+    """Which event types this pod claims (a dedicated worker includes evals.*, an API pod excludes it)."""
+    model_config = ConfigDict(extra="forbid")
+    include: list[str] = Field(default_factory=list[str])
+    exclude: list[str] = Field(default_factory=list[str])
+    # field_validator on both: every pattern is "<type>" or "<prefix>.*" (message above).
+```
+
+   `OutboxConfig` gains `event_types: OutboxEventTypesConfig = Field(default_factory=OutboxEventTypesConfig)` and
+   `drain_s: float = Field(default=0.0, ge=0)`.
+2. CHANGED `Pkg/outbox/models/scheduling.py`: `SchedulingSettings` gains `include: tuple[str, ...] = ()` and
+   `exclude: tuple[str, ...] = ()` (frozen model, so the dispatcher carries them); the composition root that builds
+   `SchedulingSettings` from `OutboxConfig` (`grep -rn "SchedulingSettings(" Pkg/agent_bootstrap`) passes
+   `include=tuple(cfg.event_types.include), exclude=tuple(cfg.event_types.exclude)`.
+3. CHANGED `Pkg/outbox/infra/stores/database_outbox_claims.py`, `_ranked_pending(now, scheduling)`: add to its WHERE
+   clause, per pattern, `event_type == p` (exact) or `event_type LIKE '<prefix>.%'` (for `<prefix>.*`):
+   `or_(*include_clauses)` when `include` is non-empty, and `not_(or_(*exclude_clauses))` when `exclude` is non-empty.
+   Filtering inside the ranking keeps the fairness ranks and the per-key allowance correct. `_select_candidate_ids`
+   passes `scheduling` to `_ranked_pending`. Handlers stay registered on every pod (publishing reads the registration),
+   only claiming is filtered; `recover_stale` and `purge_settled` are unchanged (any pod may take back a lapsed lease;
+   the filter then decides who claims it again).
+4. CHANGED `Pkg/outbox/services/lifespan.py`: `outbox_shutdown(service, worker_task, *, drain_s: float = 0.0)`. New
+   order: (1) cancel the worker loop task (no new claims); (2) when `drain_s > 0`: `with
+   contextlib.suppress(TimeoutError): await asyncio.wait_for(service.drain(), drain_s)` and log `outbox_drained` with
+   `seconds` and `left = <handlers still running>`; (3) `await service.stop_handlers()` (cancels what is left and
+   hands its rows back to `pending`, as today); (4) broker listener and broker shutdown as today.
+   CHANGED `Pkg/agent_bootstrap/app/agent.py`, `Agent.close`: the `"outbox"` step calls
+   `outbox_shutdown(self.components.outbox_service, self._outbox_worker, drain_s=self.config.outbox.drain_s)` and is
+   moved **first** in the `steps` list when `drain_s > 0` (a running shard still needs the stores and the app bus while
+   it drains), else it keeps its place. A shard cancelled at the end of the drain writes nothing more; its row goes back
+   to `pending` and another worker resumes it through `done_keys` (OPS-007).
+5. Readiness (D-185). CHANGED `Pkg/agent_bootstrap/config/sections.py`, `ServerConfig`: `ready_checks:
+   list[Literal["db", "outbox"]] = Field(default_factory=lambda: ["db"])`. CHANGED
+   `Pkg/agent_bootstrap/api/services/health.py`: `HealthService` gains `bind_outbox(self, alive: Callable[[], bool])
+   -> None` (stores the probe) and `ready()` runs, in order, the checks listed in `config.server.ready_checks`: `db`
+   = the existing `SELECT 1`; `outbox` = `self._outbox_alive is not None and self._outbox_alive()`, else
+   `raise ServiceUnavailableError("outbox", details={"status": "unready", "reason": "outbox"})`. CHANGED `Agent`:
+   new method `outbox_alive(self) -> bool: return self._outbox_worker is not None and not
+   self._outbox_worker.done()`; at the end of `Agent.__init__`: `self.services.health.bind_outbox(self.outbox_alive)`.
+6. Role. CHANGED `Pkg/agent_bootstrap/api/app.py`, `register_routers`: first lines
+   `if os.environ.get("ADK_ROLE", "api") == "worker": app.include_router(health.build_router(health=services.health));
+   return` — a worker serves `/healthcheck`, `/ready` and `/metrics` only (D-173). Any other value than `api` and
+   `worker` raises `ConfigurationError("ADK_ROLE must be api or worker")` at startup (checked in `create_app`).
+7. NEW `examples/backends/copilot/agent/config/worker.yaml` (overlay for the worker deployment):
+
+```yaml
+# The dedicated eval worker (S-6): claims only evals jobs, drains on SIGTERM, is ready only with a live outbox worker.
+outbox:
+  event_types: {include: ["evals.*"]}
+  drain_s: 300
+server:
+  ready_checks: [db, outbox]
+```
+
+   and NEW `examples/backends/copilot/agent/config/api.yaml` (overlay for API pods once workers exist):
+
+```yaml
+outbox:
+  event_types: {exclude: ["evals.*"]}
+```
+
+8. NEW `docs/eval-worker.md` — the deployment contract (the repo ships no manifests; the platform team writes them).
+   Content, exactly these sections:
+   - **Process.** Same image and entry point as the API (`python -m adk_agentic_toolkit serve <agent_dir> --overlay
+     agent/config/worker.yaml`), env `ADK_ROLE=worker`. Replicas: start with 2; scale on
+     `toolkit_eval_queue_depth{stage="shard"}` (target 10 per replica). API pods add `--overlay agent/config/api.yaml`.
+   - **Env vars.** Required: `ADK_ROLE=worker`, `DATABASE_URL`, `OPENROUTER_API_KEY` (or the provider key the agent
+     uses), `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` (artifact bucket), `DOCLING_URL`, `GOTENBERG_URL`,
+     `PHOENIX_COLLECTOR_ENDPOINT`, `LOG_FORMAT=filebeat`, `LOG_LEVEL=INFO`, `POD_NAME` (from the downward API, used as
+     `streaming.pod_id`). Not set on workers: `JWT_SECRET` is still read by the shared config but no route needs it.
+   - **Probes.** liveness `GET /healthcheck` (period 10 s); readiness `GET /ready` (period 10 s; fails when the DB or
+     the outbox worker task is down); `terminationGracePeriodSeconds: 330` (= `outbox.drain_s` 300 + 30).
+   - **Metrics.** `GET /metrics` scraped every 30 s.
+   - **Egress allowlist (L3, D-173).** Only: the model provider (`openrouter.ai:443`), docling (`DOCLING_URL`),
+     Gotenberg (`GOTENBERG_URL`), the Phoenix collector, PostgreSQL, the broker (PostgreSQL or Redis) and the object
+     store endpoint; DNS. The object-store credentials of the worker are scoped by bucket policy to the `evals/` prefix
+     for writes and deletes (and read of `evals/fixtures/`). NetworkPolicy:
+
+```yaml
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: eval-worker-egress
+spec:
+  podSelector:
+    matchLabels: {app: copilot, role: eval-worker}
+  policyTypes: [Egress]
+  egress:
+    - to: [{namespaceSelector: {}, podSelector: {matchLabels: {k8s-app: kube-dns}}}]
+      ports: [{protocol: UDP, port: 53}, {protocol: TCP, port: 53}]
+    - to: [{podSelector: {matchLabels: {app: postgres}}}]
+      ports: [{protocol: TCP, port: 5432}]
+    - to: [{podSelector: {matchLabels: {app: docling}}}]
+      ports: [{protocol: TCP, port: 5001}]
+    - to: [{podSelector: {matchLabels: {app: gotenberg}}}]
+      ports: [{protocol: TCP, port: 3000}]
+    - to: [{podSelector: {matchLabels: {app: phoenix}}}]
+      ports: [{protocol: TCP, port: 4317}, {protocol: TCP, port: 6006}]
+    - to: [{podSelector: {matchLabels: {app: minio}}}]
+      ports: [{protocol: TCP, port: 9000}]
+    # The model provider: an egress gateway or proxy that only forwards to openrouter.ai:443 (a NetworkPolicy cannot
+    # name a DNS host); its pods carry the label below.
+    - to: [{podSelector: {matchLabels: {app: egress-proxy-model-provider}}}]
+      ports: [{protocol: TCP, port: 443}]
+```
+
+     Bucket policy (S3 JSON) for the worker's credentials:
+
+```json
+{"Version": "2012-10-17", "Statement": [
+  {"Effect": "Allow", "Action": ["s3:PutObject", "s3:GetObject", "s3:DeleteObject"], "Resource": ["arn:aws:s3:::<bucket>/evals/*"]},
+  {"Effect": "Deny", "Action": ["s3:PutObject", "s3:DeleteObject"], "NotResource": ["arn:aws:s3:::<bucket>/evals/*"]}
+]}
+```
+
+   - **Egress check.** `python scripts/eval_worker_egress_check.py` run inside a worker pod must print `egress ok`
+     (see file 9).
+9. NEW `scripts/eval_worker_egress_check.py` (budget 60 lines): tries a TCP connect (2 s timeout) to `example.com:443`
+   and to `1.1.1.1:443`; prints `egress ok` and exits 0 when both fail; prints `egress OPEN to <host>` and exits 1
+   when either succeeds.
+
+**Tests.**
+
+- NEW `tests/outbox/infra/test_event_type_filter.py`: rows `evals.shard`, `evals.finalize`, `documents.ingest`;
+  `include=("evals.*",)` claims only the two evals rows; `exclude=("evals.*",)` claims only `documents.ingest`;
+  `include=("documents.ingest",)` exact match; a pattern `"ev*als"` → `ValueError` at config load.
+- NEW `tests/outbox/services/test_drain.py`: a handler sleeping 0.3 s; `outbox_shutdown(..., drain_s=1.0)` returns
+  after the handler finished (row `processed`); with `drain_s=0.1` the handler is cancelled and its row is back to
+  `pending` (S-6: "a SIGTERM during a shard finishes it before exit, within drain_s").
+- NEW `tests/agent_bootstrap/api/test_ready_outbox.py`: `ready_checks=["db","outbox"]` and a done worker task → 503
+  with `reason == "outbox"`; alive → 200; default `["db"]` ignores the outbox.
+- NEW `tests/agent_bootstrap/api/test_worker_role.py`: `ADK_ROLE=worker` → `/healthcheck` 200, `/v1/sessions` 404,
+  `/v1/evals/runs` 404; `ADK_ROLE=other` → `ConfigurationError`.
+- NEW `tests/evals/test_worker_split.py` (S-6 acceptance): two agents on one SQLite file DSN and the memory broker —
+  "api" with `exclude: ["evals.*"]` and "worker" with `include: ["evals.*"]`; start a run through the api agent;
+  dispatch on the api agent 5 times: no `evals.*` row leaves `pending`; dispatch on the worker until settled: the run
+  `succeeded`.
+
+**Acceptance.**
+
+```
+.venv/bin/pytest -q tests/outbox tests/agent_bootstrap/api/test_ready_outbox.py tests/agent_bootstrap/api/test_worker_role.py tests/evals/test_worker_split.py
+make check
+```
+
+**Done when.** [ ] include/exclude filters in the claim · [ ] drain on shutdown · [ ] `outbox` readiness check ·
+[ ] worker role serves probes only · [ ] two overlays + `docs/eval-worker.md` + egress check script · [ ] tests green.
+
+---
+### SBX-007 — Generic replay MCP server and gating of MCP tools (S-5 generic part, D-168)
+
+**Goal.** Each MCP server the agent configures is, in the sandbox, either a local replay server serving the
+dataset's cassette or world-state fixture for that server, or dropped; MCP calls pass the same gate as toolkit tools.
+
+**Depends on.** SBX-002, SBX-003, SBX-004.
+
+**Files.**
+
+1. NEW `Pkg/evals/services/sandbox/replay_mcp.py` (budget 160 lines) — a stdio MCP server, built like
+   `examples/backends/copilot/src/mock_mcp/*.py` but with the low-level server so tools come from data:
+
+```python
+"""Replay MCP server (D-168): lists a cassette's tools and answers each call from its recorded calls.
+
+Run: python -m adk_agentic_toolkit.evals.services.sandbox.replay_mcp --cassette <file.json>"""
+
+def build_server(cassette: CassetteContent) -> Server: ...
+def main(argv: Sequence[str] | None = None) -> int: ...
+```
+
+   - `list_tools` → one `mcp.types.Tool(name=t.name, description=t.description, inputSchema=t.input_schema or
+     {"type": "object"}, annotations=ToolAnnotations(readOnlyHint=t.read_only))` per `cassette.tools`.
+   - `call_tool(name, arguments)` → `call_key(name, arguments)` among `cassette.calls`: hit → one `TextContent` with
+     `canonical_json(result)`; miss → `TextContent` with `{"error": "fixture_missing: no recorded answer for
+     <name> with these arguments"}` and `isError=True`; a tool with `read_only = False` (never reached: the gate
+     intercepts it) → `{"status": "accepted (sandbox)"}`.
+   - `main` reads `--cassette` (a JSON file holding a `CassetteContent` dump) and runs `mcp.server.stdio.stdio_server`.
+2. NEW `Pkg/evals/services/sandbox/replay.py` (budget 120 lines):
+
+```python
+class ReplayServers:
+    """The mcp_servers of the run overlay (D-168)."""
+    def __init__(self, app_servers: Sequence[JsonObject]) -> None: ...   # the app's mcp_servers dumps
+    def servers(self, fixtures: SandboxFixtures, workdir: Path) -> list[JsonObject]: ...
+```
+
+   `servers` algorithm: for each app server `s` (in config order): `cassette` = merge of every `CassetteContent` with
+   `server == s["name"]` (tools by name, last wins; calls concatenated) plus every `WorldStateContent` with `server ==
+   s["name"]`, whose `records` are read as `{tool: [{"args": {...}, "result": ...}, …]}` and appended as calls (a tool
+   only in a world state is listed with `input_schema {"type": "object"}`, `read_only=True`). No fixture names the
+   server → it is dropped. Else write `workdir / f"replay_{name}.json"` and emit `{"name": s["name"], "transport":
+   "stdio", "command": sys.executable, "args": ["-m", "adk_agentic_toolkit.evals.services.sandbox.replay_mcp",
+   "--cassette", str(path)], "env": {}, "headers": {}, "forward_user_token": False, "timeout": s.get("timeout", 5.0),
+   "progress": s.get("progress", {}), "done": s.get("done", {}), "source": s.get("source"), "actions":
+   s.get("actions")}` (keys absent in the original are omitted). `forward_user_token` is forced false: the worker has
+   no user token, so a live server could only fail closed anyway (D-168).
+3. CHANGED `Pkg/agent_bootstrap/runtime/mcp_adk.py`: in `_tagged(...).Tagged.get_tools`, wrap each tagged tool in
+   `GatedMcpTool(tool)`:
+
+```python
+class GatedMcpTool(BaseTool):
+    """An MCP tool behind the bound sandbox gate; the plain tool when no gate is bound."""
+    def __init__(self, inner: BaseTool) -> None:
+        super().__init__(name=inner.name, description=inner.description, is_long_running=inner.is_long_running,
+                         custom_metadata=inner.custom_metadata)
+        self._inner = inner
+
+    def _get_declaration(self): return self._inner._get_declaration()
+
+    async def run_async(self, *, args, tool_context):
+        gate = TOOL_GATE.get()
+        if gate is None:
+            return await self._inner.run_async(args=args, tool_context=tool_context)
+        meta = self.custom_metadata or {}
+        effects = "read" if meta.get(MCP_READ_ONLY) and not meta.get(MCP_ACTION) else "external"
+        name = f"{meta.get(MCP_SERVER, '')}.{self.name}"
+        decision = await gate.decide(tool=name, effects=effects, args=dict(args), executor="server")
+        if not decision.run:
+            return decision.answer
+        result = await self._inner.run_async(args=args, tool_context=tool_context)
+        gate.note_result(tool=name, args=dict(args), result=result)
+        return result
+```
+
+   (The MCP tool name the cassette and the gate use is `<server>.<tool>`, as skills reference it.) For MCP actions the
+   gate is consulted before ADK's own confirmation of the inner tool: in the sandbox an MCP action becomes an intent
+   without a confirmation pause.
+4. CHANGED `Pkg/tools/models/gate.py`: `ToolGate` gains `def note_result(self, *, tool: str, args: JsonObject, result:
+   JsonValue) -> None: ...`; `gated()` (SBX-004) calls it after running the body. `TrialGate.note_result` in replay
+   mode: when the result's JSON text contains `"fixture_missing:"` → record `fixture_missing` and flag it (the replay
+   server's miss); in capture mode: see SBX-008.
+5. Wiring: 05's `build_evals` passes `replay=ReplayServers([s.model_dump() for s in config.mcp_servers])` from P2.
+
+**Tests.**
+
+- NEW `tests/evals/services/sandbox/test_replay_mcp.py`: start the server as a subprocess with a 2-call cassette through
+  `mcp.client.stdio.stdio_client`; `list_tools` lists both tools with `readOnlyHint`; a recorded call returns its result;
+  an unknown argument set returns the `fixture_missing` error.
+- NEW `tests/evals/services/sandbox/test_replay_servers.py`: a server with a cassette → replaced (stdio, args point at a
+  file holding the merged cassette, `forward_user_token is False`); a server without fixture → dropped; world-state
+  records become calls.
+- NEW `examples/backends/copilot/tests/test_sandbox_mcp.py` (S-5 acceptance): a copilot sandbox with a cassette for the
+  `moodys` server: `moodys.findEntity` is answered from the cassette; `moodys.addToWatchlist` becomes an intent; the
+  app's real `mock_mcp/moodys_server.py` process is never started (assert no subprocess with that path); the app's
+  `MemoLedger` is untouched.
+
+**Acceptance.** `.venv/bin/pytest -q tests/evals/services/sandbox` and `cd examples/backends/copilot && ../../../.venv/bin/pytest -q tests/test_sandbox_mcp.py`
+
+**Done when.** [ ] replay server lists and answers from data · [ ] servers replaced or dropped · [ ] MCP calls gated ·
+[ ] tests green.
+
+---
+
+### SBX-008 — Capture mode: a read-only cassette from the live system (S-7, D-174)
+
+**Goal.** With the owner's consent, once per dataset version, run each selected case once against the live read-only
+tools and store what they returned as `cassette` fixtures marked `captured`.
+
+**Depends on.** SBX-003, SBX-004, SBX-007; 05's route row 23 and fixture store.
+
+**Rules (D-174).** The route (05) answers 422 `evals.capture_requires_consent` when `consent` is false; 409
+`evals.capture_done` when the dataset already has a fixture named `capture-v{latest_version}-…`; 422
+`evals.capture_tool_not_read` (param `tools` = sorted names joined with ", ") when the pre-check below finds tools;
+else it publishes `evals.capture` (`EvalJobPayload(ref_id=dataset_id, params={"case_ids": […],
+"dataset_version": latest_version})`) and answers 202.
+
+**Files.**
+
+1. NEW `Pkg/evals/services/sandbox/capture.py` (budget 240 lines):
+
+```python
+def capture_precheck(cases: Sequence[JsonObject], effects: Mapping[str, str]) -> list[str]:
+    """The write/external tools the cases expect to be called: every name in a trajectory expectation's
+    expected tools and in a trajectory or contract expectation's expected_intents whose effects (by tool name,
+    "unknown" for a name not in *effects*) is not "read" or "none". Sorted, unique. Empty = capture may run."""
+
+
+class CaptureService:
+    def __init__(self, *, sandboxes: SandboxFactory, cases: CaseSource, work: TrialWork, fixtures: FixtureWriter,
+                 changed: ProgressSink, config: EvalsConfig) -> None: ...
+    async def handle(self, event: TypedOutboxEvent[EvalJobPayload], ctx: HandlerContext) -> None: ...
+```
+
+   `effects` is the map tool name → effects of the app agent's tool registry (05 builds it once at boot from the
+   agent's `ToolDefinition`s plus `<server>.<tool>` → `read`/`external` from MCP metadata).
+   `handle` algorithm:
+   1. Load the snapshots of `params["case_ids"]` at `params["dataset_version"]`.
+   2. Build a **capture** sandbox with NEW `SandboxFactory.build_capture(run_like, snapshots) -> SandboxAgent` (in
+      `factory.py`, +40 lines; `SandboxBuilder.__call__` gains the keyword `live: bool = False`, and
+      `build_sandbox_agent(..., live=True)` skips its step 1 so `extensions=[]`): like `for_shard` but (a)
+      the run overlay keeps the app's own `mcp_servers` (live, `forward_user_token` as configured — it fails closed
+      without a token), (b) extensions are mounted with their default constructors (`for_sandbox` is not called: the
+      live providers are read), (c) `SandboxGate(fixtures=<empty>, mode="capture")`. `run_like` is an `EvalRunRow`
+      built in memory (never stored) with `run_id = job_id`, the dataset's agent and its `current_version`, `owner`,
+      `trials = 1`.
+   3. For each case, one trial (`trial_index = 0`, session `f"eval-{job_id[:8]}-{case_id[:8]}-0"`) through
+      `TrialWork.run` inside `eval_traffic()` and `gate_scope(...)`. In capture mode the gate runs `none` and `read`
+      calls, blocks the rest (SBX-004 step 3), and `note_result` appends `CassetteCall(tool, args, result)` for every
+      `read` call, grouped by server (`""` for toolkit tools, the prefix before the first `.` for MCP tools — the
+      cassette then stores the tool name without the prefix) and keeps each MCP tool's declaration
+      (`name`, `description`, `input_schema`, `read_only=True`) as a `CassetteTool`. A call key recorded twice keeps
+      its first result.
+   4. Dispose the sandbox. Write one fixture per server group through 05's `FixtureWriter.add_json(dataset_id,
+      kind="cassette", name=f"capture-v{dataset_version}-{server or 'tools'}", content=<CassetteContent dump>,
+      captured=True, created_by=owner)`.
+   5. Publish `evals_changed` (`EvalChangedEvent(kind="fixtures", id=dataset_id)`) on the app bus; on any exception
+      publish it too, then re-raise (the job retries once, D-131 "other jobs").
+2. The capture handler is registered as `CAPTURE` by `wire_eval_jobs` through `evals.job_handlers()` (05 includes
+   `CaptureService.handle` from P2).
+
+**Tests.** NEW `tests/evals/services/sandbox/test_capture.py`:
+
+- `test_precheck_lists_write_tools` (a trajectory expecting `create_entity` → `["create_entity"]`; only reads → `[]`).
+- `test_capture_records_reads_only`: FakeLlm scripted to call `list_deals` (read) then `mark_reviewed` (write) → one
+  cassette call for `list_deals`; `mark_reviewed` blocked (`sandbox_blocked`), the live ledger unchanged.
+- `test_captured_fixture_flag_and_name`: fixture `capture-v3-tools`, `captured is True`.
+- `test_replay_byte_identical` (S-7 acceptance): a normal sandbox trial of the same case with the captured cassette
+  attached and the replay toolkit cassette: the `list_deals` result the agent received equals, byte for byte
+  (`canonical_json`), the one recorded during capture.
+
+**Acceptance.** `.venv/bin/pytest -q tests/evals/services/sandbox/test_capture.py`
+
+**Done when.** [ ] pre-check · [ ] capture sandbox on live read tools only · [ ] captured cassettes stored once per
+version · [ ] replay identical · [ ] tests green.
+
+---
+
+## 3. Phase LATER (not built — D-006, D-260)
+
+### OPS-018 — CI eval workflow (E-13, developer mode)
+
+**Goal (when LATER is opened).** A GitHub Actions job that runs a dataset against a repo agent on demand, nightly and
+on PRs labelled `run-evals`, posts the paired verdict and uploads the report and the trace bundles. It depends on
+LATER items (`--gate=paired`, repo-agent resolver, D-260) and is **not built** in P1–P3.
+
+**File (LATER).** NEW `.github/workflows/evals.yml`, exactly:
+
+```yaml
+name: evals
+on:
+  workflow_dispatch:
+    inputs:
+      dataset: {description: "Dataset YAML under examples/backends/copilot/evals/", required: true, default: "charts.yaml"}
+  schedule:
+    - cron: "0 2 * * *"
+  pull_request:
+    types: [labeled, synchronize]
+concurrency:
+  group: evals-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  evals:
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'run-evals')
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+      LOG_FORMAT: json
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with: {python-version: "3.12"}
+      - run: uv sync --all-extras
+      - name: Download the baseline report
+        uses: dawidd6/action-download-artifact@v6
+        with: {workflow: evals.yml, branch: main, name: eval-report, path: baseline, if_no_artifact_found: warn}
+      - name: Run the evaluation
+        working-directory: examples/backends/copilot
+        run: >
+          ../../../.venv/bin/python -m adk_agentic_toolkit eval . evals/${{ github.event.inputs.dataset || 'charts.yaml' }}
+          --overlay agent/config/test.yaml --trials 3 --stats --gate=paired
+          --baseline ../../../baseline/report.json --json ../../../report.json
+      - name: Export the trace bundles
+        if: always()
+        run: .venv/bin/python -m adk_agentic_toolkit eval bundle "$(jq -r .run_id report.json)" --out bundles.jsonl examples/backends/copilot --overlay examples/backends/copilot/agent/config/test.yaml
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: eval-report, path: "report.json\nbundles.jsonl", retention-days: 30}
+      - name: Post the verdict
+        if: github.event_name == 'pull_request'
+        env: {GH_TOKEN: "${{ github.token }}"}
+        run: gh pr comment ${{ github.event.pull_request.number }} --body "$(jq -r .verdict_markdown report.json)"
+```
+
+**Done when (LATER).** A PR labelled `run-evals` gets a comment with the paired verdict and the run's artifacts hold
+`report.json` and `bundles.jsonl`. Until then the file is not created.
+
+---
+
+## 4. Cross-checks for the implementer
+
+1. **Names that must match other files.** Event types (D-029) = `EVENT_TYPES`; app-event keys (D-028) are published only
+   by `ProgressPublisher` and the jobs' `evals_changed`; run-log codes = `CODES` = 03 §8; bundle = 03 §2.15; log events
+   = D-191; metrics = D-192; stamps = D-193.
+2. **Rules this file adds (not in 00, binding here):** the `evals/services/sandbox/` path of D-161/D-168 (§0.1); the
+   idempotency keys of OPS-004 other than finalize's; the cancel algorithm's `processing_count` and 10 s deferred
+   finalize (OPS-008); spend windows by run creation time (OPS-009); the tool-effects meaning and the 75 annotations
+   (SBX-001); the fixture content models (SBX-002); `Extension.for_sandbox` (SBX-003); the `TOOL_GATE` context-variable
+   seam and the gate order (SBX-004); the new outbox/server config keys of OPS-017 (`outbox.event_types`,
+   `outbox.drain_s` default 0, `server.ready_checks` default `["db"]`); the capture pre-check (SBX-008).
+3. **Grep checks before closing P1:**
+   - `grep -rn "trials_done +=\|shards_done +=\|spent_usd +=" src/adk_agentic_toolkit/evals` → nothing (D-136).
+   - `grep -rn "app_events" src/adk_agentic_toolkit/evals` → nothing (the bus is reached only through `ProgressSink`).
+   - `grep -rln "from adk_agentic_toolkit.agent_bootstrap" src/adk_agentic_toolkit/evals` → nothing (tach).
+   - `.venv/bin/python scripts/check_tool_effects.py` → exit 0.
